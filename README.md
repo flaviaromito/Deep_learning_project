@@ -167,7 +167,7 @@ Tutti gli iperparametri e i percorsi del progetto sono centralizzati nel file [`
 
 - **`seed`**: seme per la riproducibilità degli esperimenti.
 - **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), frazione e criterio di validazione (`val_fraction`, `val_split_by`, `val_balance_climate`), `num_workers`.
-- **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features` (per ablation), `add_delta_t`. Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5.
+- **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features`, `add_delta_t`, `mask_wind_zeros` (mascheramento degli zeri anomali del vento) e `domain_features` (10 feature biofisiche della clorofilla e agrometeo derivate). Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5, e lo studio fisico è in [`docs/domain_eda.md`](docs/domain_eda.md).
 - **`task`**: vincoli fissati dalla traccia (`targets`, `n_past`, `n_future`, `quantiles`) — **da non modificare**.
 - **`model`**: modello da usare (`name`: `persistence` oppure `residual_mlp`) e parametri di ciascun modello nel blocco `params.<nome>`. Viene letto solo il blocco del modello scelto, quindi per cambiare modello basta cambiare `name`.
 - **`training`**: epoche, `batch_size`, `learning_rate`, `weight_decay`, `optimizer` (`adam`, `adamw`, `sgd`), `scheduler` (`cosine`, `plateau`, `none`, con `plateau_factor` e `plateau_patience` per `plateau`), `gradient_clip`, `early_stopping_patience` (con `null` si disattivano clipping ed early stopping), `loss` (funzione di perdita, default `pinball`) e `device` (`auto`, `cpu`, `cuda`).
@@ -219,13 +219,16 @@ python -m unittest discover tests
 ├── requirements.txt            # dipendenze con versioni fissate                         [fatto]
 ├── main.py                     # punto di ingresso (comando train)                       [in corso]
 ├── docs/
-│   └── batch_contract.md       # specifica del batch e dell'interfaccia modello–pipeline [fatto]
+│   ├── batch_contract.md       # specifica del batch e dell'interfaccia modello–pipeline [fatto]
+│   └── domain_eda.md           # studio biofisico sulla clorofilla e driver agrometeo    [fatto]
 ├── src/
 │   ├── config.py               # load_config()                                           [fatto]
 │   ├── contract.py             # costanti, tipo Batch, validatori, dummy batch           [fatto]
-│   ├── eda.py                  # analisi esplorativa dei 4 split                         [fatto]
-│   ├── preprocessing.py        # Dataset, normalizzazione, masking, DataLoader           [da fare]
-│   ├── metrics.py              # RMSE, MAE, WMAPE, MASE, CRPS, pinball, coverage         [da fare]
+│   ├── eda.py                  # analisi esplorativa strutturale dei 4 split             [fatto]
+│   ├── domain_eda.py           # Domain EDA (spettroscopia clorofilla, VPD, fenologia)   [fatto]
+│   ├── preprocessing.py        # ArcsinhScaler, split train/val, feature di dominio      [fatto]
+│   ├── dataset.py              # VegetationDataset CSR, padding dinamico, DataLoader     [fatto]
+│   ├── metrics.py              # RMSE, MAE, WMAPE, MASE, CRPS, pinball, coverage         [fatto]
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
 │   ├── eval.py                 # valutazione su id / ood-s / ood-t                       [da fare]
@@ -235,12 +238,15 @@ python -m unittest discover tests
 │       └── common.py           # testa dei quantili, input mask-aware, codifica tempo    [fatto]
 └── tests/
     ├── test_contract.py        # test sul contratto del batch                            [fatto]
+    ├── test_preprocessing.py   # test su scaler, split per area e feature di dominio     [fatto]
+    ├── test_dataset.py         # test su Dataset, collate_fn e DataLoader reali          [fatto]
     ├── test_losses_and_common.py  # test su loss e componenti comuni dei modelli         [fatto]
+    ├── test_metrics.py         # test sulle metriche di valutazione                      [fatto]
     ├── test_models.py          # test su baseline e build_model                          [fatto]
-    └── test_train.py           # test su training loop, checkpoint e comando train      [fatto]
+    └── test_train.py           # test su training loop, checkpoint e comando train       [fatto]
 ```
 
-L'EDA si lancia con `python -m src.eda` e salva grafici e `eda_summary.json` in `runs/eda/`.
+L'EDA strutturale si lancia con `python -m src.eda` (`runs/eda/`), mentre l'analisi biofisica del dominio si lancia con `python -m src.domain_eda` (`runs/domain_eda/`).
 
 ---
 
@@ -314,6 +320,14 @@ Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 
 | `ood_t` | 0.125 | 0.114 | 0.127 |
 
 Un modello utile deve scendere chiaramente sotto questi valori, soprattutto su `ood_s` e agli step 2–3, dove la persistenza peggiora di più.
+
+### Studio del dominio sulla Clorofilla (Domain EDA)
+
+Lo studio completo (dettagli e formule in [`docs/domain_eda.md`](docs/domain_eda.md), generato con `python -m src.domain_eda`) ha tradotto la biofisica della clorofilla e l'agrometeorologia nella pipeline di preprocessing:
+
+- **Saturazione di Beer-Lambert e indici spettrali derivati**: sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.7%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+11.0%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.565$.
+- **Inversione fenologica Nord–Sud su `ood_s`**: il `train` è al 57.2% mediterraneo/semi-arido (`Csa + BSk`, cereali vernini già in senescenza ad aprile–maggio), mentre `ood_s` è al 57.6% centro-settentrionale/boreale (`48°–61°N`, in pieno *green-up* negli stessi mesi). Per disambiguare `day_of_year` vengono aggiunti **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (formula di Tetens, miglior predittore meteo singolo su colture attive con $\rho = -0.288$ su $\Delta\text{GNDVI}$ e centrale anche per la siccità estiva 2022 in `ood_t`).
+- **Nubi residue a $t_0$ e anomalia `wind == 0`**: nel 34% delle finestre il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre `wind == 0` nel `train` deriva da 32/84 aree prive di stazioni E-OBS pre-2020 ed è gestito tramite `mask_wind_zeros: true`.
 
 ---
 
@@ -391,8 +405,8 @@ La persistenza non ha parametri: `train()` misura la loss una sola volta e salva
 ## 9. Punti aperti
 
 - [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri.
-- [ ] **Trattamento di `wind == 0`**: rimuovere la feature, oppure trattare gli zeri come mancanti con maschera.
-- [ ] **Qualità dello split di validazione per area**: verificare le proporzioni dato lo sbilanciamento delle aree.
+- [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`).
+- [ ] **Ablation su `wind == 0` e feature di dominio**: confrontare sui modelli `mask_wind_zeros: true` vs `drop_features: ["wind"]` e l'impatto delle 10 `domain_features` ($F = 31$ vs $F = 21$).
 - [ ] **Scelta dell'architettura** e compilazione della sezione `model` di `config.yaml`.
 - [ ] **Definizione di MASE** (scala di normalizzazione, ad esempio errore della persistenza sul train) da fissare e documentare.
 - [ ] **Versioni di Python e delle librerie**: verificare che quelle in `requirements.txt` corrispondano a quelle realmente usate dal team.

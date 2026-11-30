@@ -42,6 +42,18 @@ preprocessing:
   use_future_meteo: true        # false solo per ablation senza meteo futuro
   drop_features: []             # es. ["wind"] per ablation
   add_delta_t: true             # feature temporali Δt rispetto a t0 e ai future_target_positions
+  mask_wind_zeros: true         # tratta wind == 0.0 come mancante (stazioni E-OBS assenti in 32/84 aree train)
+  domain_features:              # feature biofisiche della clorofilla e agrometeo ([] per disattivare in ablation)
+    - vpd
+    - gdd
+    - heat_stress
+    - diurnal_temp_range
+    - cloud_cover_total
+    - ci_green_clear_sky
+    - green_red_ratio_clear_sky
+    - ndvi_slope_clear_sky
+    - gndvi_slope_clear_sky
+    - evi_slope_clear_sky
 
 # -----------------------------------------------------------------------------
 # Vincoli fissati dalla traccia (non modificare)

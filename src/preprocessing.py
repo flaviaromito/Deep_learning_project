@@ -25,11 +25,291 @@ import numpy as np
 import torch
 
 from src.config import PROJECT_ROOT, load_config
-from src.contract import N_DEFAULT_FEATURES, N_TARGETS
+from src.contract import (
+    DOMAIN_CHLOROPHYLL_FEATURES,
+    DOMAIN_FEATURE_NAMES,
+    FEATURE_NAMES,
+    N_DEFAULT_FEATURES,
+    N_TARGETS,
+)
 
 ArrayLike = TypeVar("ArrayLike", np.ndarray, torch.Tensor)
 
 SUPPORTED_SCALER_MODE = "standardization_arcsinh"
+
+# Indici colonne canoniche grezze usate per calcolare le feature di dominio e il masking del vento
+_COL_WIND = FEATURE_NAMES.index("wind")
+_COL_HUM = FEATURE_NAMES.index("humidity")
+_COL_TAVG = FEATURE_NAMES.index("avg_temperature")
+_COL_TMIN = FEATURE_NAMES.index("min_temperature")
+_COL_TMAX = FEATURE_NAMES.index("max_temperature")
+_COL_THICK = FEATURE_NAMES.index("thick_clouds")
+_COL_THIN = FEATURE_NAMES.index("thin_clouds")
+_COL_SHADOW = FEATURE_NAMES.index("clouds_shadows")
+_COL_NDVI = FEATURE_NAMES.index("target_history_avg_NDVI_clear_sky")
+_COL_GNDVI = FEATURE_NAMES.index("target_history_avg_GNDVI_clear_sky")
+_COL_EVI = FEATURE_NAMES.index("target_history_avg_EVI_clear_sky")
+
+# Statistiche (media e varianza) calcolate ESCLUSIVAMENTE sulle osservazioni valide di
+# `DATA/train_multi_output_clear_sky` (104.699 finestre, zero data leakage verso id/ood_s/ood_t).
+# Verificate tramite `compute_domain_feature_stats()` nei test unitari.
+TRAIN_DOMAIN_FEATURE_MEAN: dict[str, float] = {
+    "vpd": 0.711054248409,
+    "gdd": 11.705818904502,
+    "heat_stress": 0.537993124006,
+    "diurnal_temp_range": 12.386432557163,
+    "cloud_cover_total": 2.204084387454,
+    "ci_green_clear_sky": 2.264330629918,
+    "green_red_ratio_clear_sky": 0.930721907364,
+    "ndvi_slope_clear_sky": -0.000525097040,
+    "gndvi_slope_clear_sky": -0.000284302500,
+    "evi_slope_clear_sky": -0.000409332996,
+}
+
+TRAIN_DOMAIN_FEATURE_VAR: dict[str, float] = {
+    "vpd": 0.272082975349,
+    "gdd": 37.648117506945,
+    "heat_stress": 2.375285998246,
+    "diurnal_temp_range": 16.799807728895,
+    "cloud_cover_total": 106.031688964564,
+    "ci_green_clear_sky": 1.530507149208,
+    "green_red_ratio_clear_sky": 0.049806065778,
+    "ndvi_slope_clear_sky": 0.000235852283,
+    "gndvi_slope_clear_sky": 0.000220884088,
+    "evi_slope_clear_sky": 0.000213312117,
+}
+
+
+# =============================================================================
+# 0. Trasformazioni fisiche di dominio (zero interpolazione, zero leakage)
+# =============================================================================
+
+
+def apply_wind_zero_mask(
+    values: np.ndarray,
+    masks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Marca `wind == 0.0` come dato mancante (`mask = True`, valore `NaN`).
+
+    Motivazione (Domain EDA, `docs/domain_eda.md` sez. 5.3): in 32/84 aree dello split
+    `train` le stazioni anemometriche E-OBS mancanti pre-2020 sono state codificate
+    con `0.0` anziché `NaN` (52.3% dei giorni del train contro il 4-16% degli altri split).
+    """
+    out_val = values.copy()
+    out_mask = masks.copy()
+    zero_wind = (~out_mask[:, _COL_WIND]) & np.isfinite(out_val[:, _COL_WIND]) & (out_val[:, _COL_WIND] == 0.0)
+    if np.any(zero_wind):
+        out_mask[zero_wind, _COL_WIND] = True
+        out_val[zero_wind, _COL_WIND] = np.nan
+    return out_val, out_mask
+
+
+def compute_domain_features(
+    raw_values: np.ndarray,
+    raw_masks: np.ndarray,
+    window_offsets: np.ndarray,
+    domain_names: Sequence[str],
+    *,
+    is_future: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Calcola in modo vettorizzato le feature biofisiche e agrometeorologiche derivate.
+
+    Invarianti garantite:
+    - **Zero interpolazione**: ogni giorno in cui una variabile sorgente è mancante (`mask=True`
+      o `NaN`) resta `NaN` con `mask=True` anche nella feature derivata.
+    - **Zero leakage futuro**: se `is_future=True`, tutte le feature in `DOMAIN_CHLOROPHYLL_FEATURES`
+      sono interamente `NaN` con `mask=True` al 100%.
+    - **Zero leakage tra finestre**: le derivate temporali clear-sky (`*_slope_clear_sky`) sono
+      calcolate rigorosamente all'interno dei confini `[window_offsets[w] : window_offsets[w+1]]`
+      di ciascuna finestra e definite solo sui giorni con acquisizione clear-sky valida ($t_{-1}, t_0$).
+
+    Args:
+        raw_values: array `(N_rows, 21)` sulle unità fisiche grezze (prima dello scaler e di `drop_features`).
+        raw_masks: array bool `(N_rows, 21)` (`True` = mancante).
+        window_offsets: array int64 `(n_windows + 1,)` con gli offset CSR delle finestre in `raw_values`.
+        domain_names: sequenza ordinata di nomi da `DOMAIN_FEATURE_NAMES`.
+        is_future: `True` per la sequenza `future`, `False` per `history`.
+
+    Returns:
+        `(dom_values, dom_masks)` di shape `(N_rows, len(domain_names))`, rispettivamente `float32` e `bool`.
+    """
+    n_rows = int(raw_values.shape[0])
+    k = len(domain_names)
+    if k == 0:
+        return (
+            np.empty((n_rows, 0), dtype=np.float32),
+            np.empty((n_rows, 0), dtype=bool),
+        )
+
+    unknown = [name for name in domain_names if name not in DOMAIN_FEATURE_NAMES]
+    if unknown:
+        raise ValueError(
+            f"Feature di dominio non riconosciute: {unknown}. Valide: {list(DOMAIN_FEATURE_NAMES)}."
+        )
+
+    eff_mask = raw_masks | ~np.isfinite(raw_values)
+    needed = set(domain_names)
+    computed_val: dict[str, np.ndarray] = {}
+    computed_msk: dict[str, np.ndarray] = {}
+
+    def _col(col_idx: int) -> tuple[np.ndarray, np.ndarray]:
+        m = eff_mask[:, col_idx]
+        v = np.where(m, np.nan, raw_values[:, col_idx].astype(np.float64, copy=False))
+        return v, m
+
+    # 1. Vapor Pressure Deficit (kPa, formula di Tetens su T_avg e RH)
+    if "vpd" in needed:
+        tavg, m_tavg = _col(_COL_TAVG)
+        rh, m_rh = _col(_COL_HUM)
+        m = m_tavg | m_rh
+        tc = np.clip(np.where(m, 0.0, tavg), -60.0, 60.0)
+        rh_frac = np.clip(np.where(m, 0.0, rh) / 100.0, 0.0, 1.0)
+        vpd = 0.6108 * np.exp((17.27 * tc) / (tc + 237.3)) * (1.0 - rh_frac)
+        computed_val["vpd"] = np.where(m, np.nan, vpd).astype(np.float32)
+        computed_msk["vpd"] = m
+
+    # 2. Growing Degree Days (base 5.0 °C per cereali europei)
+    if "gdd" in needed:
+        tavg, m_tavg = _col(_COL_TAVG)
+        gdd = np.maximum(0.0, np.where(m_tavg, 0.0, tavg) - 5.0)
+        computed_val["gdd"] = np.where(m_tavg, np.nan, gdd).astype(np.float32)
+        computed_msk["gdd"] = m_tavg
+
+    # 3. Heat Stress sopra soglia critica 30.0 °C (danno Fotosistema II / senescenza precoce)
+    if "heat_stress" in needed:
+        tmax, m_tmax = _col(_COL_TMAX)
+        hs = np.maximum(0.0, np.where(m_tmax, 0.0, tmax) - 30.0)
+        computed_val["heat_stress"] = np.where(m_tmax, np.nan, hs).astype(np.float32)
+        computed_msk["heat_stress"] = m_tmax
+
+    # 4. Escursione termica giornaliera DTR = max(0, T_max - T_min)
+    if "diurnal_temp_range" in needed:
+        tmax, m_tmax = _col(_COL_TMAX)
+        tmin, m_tmin = _col(_COL_TMIN)
+        m = m_tmax | m_tmin
+        dtr = np.maximum(0.0, np.where(m, 0.0, tmax - tmin))
+        computed_val["diurnal_temp_range"] = np.where(m, np.nan, dtr).astype(np.float32)
+        computed_msk["diurnal_temp_range"] = m
+
+    # 5. Copertura totale nubi + ombre (segnala attenuazione ottica residua nei giorni clear-sky)
+    if "cloud_cover_total" in needed:
+        thk, m_thk = _col(_COL_THICK)
+        thn, m_thn = _col(_COL_THIN)
+        shd, m_shd = _col(_COL_SHADOW)
+        m = m_thk | m_thn | m_shd
+        tot = np.maximum(0.0, np.where(m, 0.0, thk + thn + shd))
+        computed_val["cloud_cover_total"] = np.where(m, np.nan, tot).astype(np.float32)
+        computed_msk["cloud_cover_total"] = m
+
+    # 6-10. Feature bio-ottiche e dinamiche della clorofilla (SOLO su history clear-sky)
+    chl_needed = needed & set(DOMAIN_CHLOROPHYLL_FEATURES)
+    if chl_needed:
+        if is_future:
+            nan_col = np.full(n_rows, np.nan, dtype=np.float32)
+            true_col = np.ones(n_rows, dtype=bool)
+            for name in chl_needed:
+                computed_val[name] = nan_col.copy()
+                computed_msk[name] = true_col.copy()
+        else:
+            if "ci_green_clear_sky" in chl_needed or "green_red_ratio_clear_sky" in chl_needed:
+                gndvi, m_g = _col(_COL_GNDVI)
+                g_clip = np.clip(np.where(m_g, 0.0, gndvi), -0.95, 0.95)
+
+                if "ci_green_clear_sky" in chl_needed:
+                    cig = (2.0 * g_clip) / (1.0 - g_clip)
+                    computed_val["ci_green_clear_sky"] = np.where(m_g, np.nan, cig).astype(np.float32)
+                    computed_msk["ci_green_clear_sky"] = m_g
+
+                if "green_red_ratio_clear_sky" in chl_needed:
+                    ndvi, m_n = _col(_COL_NDVI)
+                    m_gn = m_g | m_n
+                    n_clip = np.clip(np.where(m_gn, 0.0, ndvi), -0.95, 0.95)
+                    g_c2 = np.clip(np.where(m_gn, 0.0, gndvi), -0.95, 0.95)
+                    gr = ((1.0 - g_c2) / (1.0 + g_c2)) * ((1.0 + n_clip) / (1.0 - n_clip))
+                    computed_val["green_red_ratio_clear_sky"] = np.where(m_gn, np.nan, gr).astype(np.float32)
+                    computed_msk["green_red_ratio_clear_sky"] = m_gn
+
+            slope_specs = (
+                ("ndvi_slope_clear_sky", _COL_NDVI),
+                ("gndvi_slope_clear_sky", _COL_GNDVI),
+                ("evi_slope_clear_sky", _COL_EVI),
+            )
+            active_slopes = [(name, col_i) for name, col_i in slope_specs if name in chl_needed]
+            if active_slopes:
+                n_windows = len(window_offsets) - 1
+                for name, col_i in active_slopes:
+                    sl_val = np.full(n_rows, np.nan, dtype=np.float32)
+                    sl_msk = np.ones(n_rows, dtype=bool)
+                    col_vals = raw_values[:, col_i]
+                    col_valid = ~eff_mask[:, col_i]
+                    for w in range(n_windows):
+                        ws = int(window_offsets[w])
+                        we = int(window_offsets[w + 1])
+                        vp = np.flatnonzero(col_valid[ws:we])
+                        if vp.size >= 2:
+                            dt = (vp[1:] - vp[:-1]).astype(np.float64)
+                            abs_pos = ws + vp
+                            dv = col_vals[abs_pos[1:]].astype(np.float64) - col_vals[abs_pos[:-1]].astype(np.float64)
+                            sl_val[abs_pos[1:]] = (dv / dt).astype(np.float32)
+                            sl_msk[abs_pos[1:]] = False
+                    computed_val[name] = sl_val
+                    computed_msk[name] = sl_msk
+
+    out_values = np.column_stack([computed_val[name] for name in domain_names]).astype(np.float32, copy=False)
+    out_masks = np.column_stack([computed_msk[name] for name in domain_names]).astype(bool, copy=False)
+    return out_values, out_masks
+
+
+def compute_domain_feature_stats(
+    train_dir: str | Path,
+    domain_names: Sequence[str] = DOMAIN_FEATURE_NAMES,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Calcola media e varianza delle feature di dominio sulle sole osservazioni valide di `train_dir`.
+
+    Non usa mai dati fuori dal `train` né `future_noise` (legge solo `history` e `history_mask`).
+    """
+    t_dir = Path(train_dir)
+    npz_files = sorted(t_dir.glob("*.npz"))
+    if not npz_files:
+        raise FileNotFoundError(f"Nessun file .npz trovato in {t_dir}")
+
+    k = len(domain_names)
+    sums = np.zeros(k, dtype=np.float64)
+    sq_sums = np.zeros(k, dtype=np.float64)
+    cnts = np.zeros(k, dtype=np.int64)
+
+    for npz_path in npz_files:
+        with np.load(npz_path, allow_pickle=True) as d:
+            h_arr = d["history"]
+            hm_arr = d["history_mask"]
+            n = len(h_arr)
+            if n == 0:
+                continue
+            h_lens = np.array([h_arr[i].shape[0] for i in range(n)], dtype=np.int64)
+            offsets = np.zeros(n + 1, dtype=np.int64)
+            np.cumsum(h_lens, out=offsets[1:])
+            h_cat = np.concatenate(list(h_arr), axis=0).astype(np.float32, copy=False)
+            hm_cat = np.concatenate(list(hm_arr), axis=0).astype(bool, copy=False)
+
+            dom_val, dom_msk = compute_domain_features(
+                h_cat, hm_cat, offsets, domain_names, is_future=False
+            )
+            for j in range(k):
+                valid = ~dom_msk[:, j] & np.isfinite(dom_val[:, j])
+                v = dom_val[valid, j].astype(np.float64)
+                sums[j] += v.sum()
+                sq_sums[j] += np.dot(v, v)
+                cnts[j] += v.size
+
+    if np.any(cnts == 0):
+        empty_names = [domain_names[j] for j in range(k) if cnts[j] == 0]
+        raise ValueError(f"Nessuna osservazione valida trovata nel train per: {empty_names}")
+
+    means = sums / cnts
+    vars_ = np.maximum(sq_sums / cnts - means ** 2, 0.0)
+    mean_dict = {domain_names[j]: float(means[j]) for j in range(k)}
+    var_dict = {domain_names[j]: float(vars_[j]) for j in range(k)}
+    return mean_dict, var_dict
 
 
 # =============================================================================
@@ -59,6 +339,8 @@ class ArcsinhScaler:
         *,
         eps: float = 1e-5,
         mode: str = SUPPORTED_SCALER_MODE,
+        domain_mean: Mapping[str, float] | None = None,
+        domain_var: Mapping[str, float] | None = None,
     ) -> None:
         if mode != SUPPORTED_SCALER_MODE:
             raise ValueError(
@@ -108,6 +390,20 @@ class ArcsinhScaler:
 
         self.std = np.sqrt(self.var + self.eps)
         self.target_std = np.sqrt(self.target_var + self.eps)
+
+        d_mean_src = TRAIN_DOMAIN_FEATURE_MEAN if domain_mean is None else domain_mean
+        d_var_src = TRAIN_DOMAIN_FEATURE_VAR if domain_var is None else domain_var
+        self.domain_mean: dict[str, float] = {str(k): float(v) for k, v in d_mean_src.items()}
+        self.domain_var: dict[str, float] = {str(k): float(v) for k, v in d_var_src.items()}
+        if set(self.domain_mean) != set(self.domain_var):
+            raise ValueError("domain_mean e domain_var devono avere le stesse chiavi.")
+        if any(not np.isfinite(v) for v in self.domain_mean.values()) or any(
+            (not np.isfinite(v)) or v < 0.0 for v in self.domain_var.values()
+        ):
+            raise ValueError("domain_mean/domain_var contengono valori non finiti o varianze negative.")
+        self.domain_std: dict[str, float] = {
+            k: float(np.sqrt(self.domain_var[k] + self.eps)) for k in self.domain_mean
+        }
 
     @classmethod
     def from_json(cls, path: str | Path) -> "ArcsinhScaler":
@@ -302,6 +598,42 @@ class ArcsinhScaler:
     ) -> ArrayLike:
         """Inverte `standardization_arcsinh` sulle feature (`(..., F)`)."""
         mean, std = self._select_feature_stats(feature_indices)
+        return self._apply_inverse(y, mean, std, axis=axis)  # type: ignore[return-value]
+
+    def _select_domain_stats(
+        self,
+        domain_names: Sequence[str],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        missing = [name for name in domain_names if name not in self.domain_mean]
+        if missing:
+            raise ValueError(
+                f"Statistiche scaler mancanti per feature di dominio: {missing}. "
+                f"Disponibili: {sorted(self.domain_mean)}."
+            )
+        mean = np.asarray([self.domain_mean[name] for name in domain_names], dtype=np.float64)
+        std = np.asarray([self.domain_std[name] for name in domain_names], dtype=np.float64)
+        return mean, std
+
+    def transform_domain_features(
+        self,
+        x: ArrayLike,
+        domain_names: Sequence[str],
+        *,
+        axis: int = -1,
+    ) -> ArrayLike:
+        """Applica `standardization_arcsinh` alle feature di dominio (`(..., K)`)."""
+        mean, std = self._select_domain_stats(domain_names)
+        return self._apply_forward(x, mean, std, axis=axis)  # type: ignore[return-value]
+
+    def inverse_transform_domain_features(
+        self,
+        y: ArrayLike,
+        domain_names: Sequence[str],
+        *,
+        axis: int = -1,
+    ) -> ArrayLike:
+        """Inverte `standardization_arcsinh` sulle feature di dominio (`(..., K)`)."""
+        mean, std = self._select_domain_stats(domain_names)
         return self._apply_inverse(y, mean, std, axis=axis)  # type: ignore[return-value]
 
     def transform_targets(

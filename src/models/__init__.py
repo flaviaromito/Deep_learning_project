@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 from torch import nn
 
-from src.contract import FEATURE_NAMES
+from src.contract import DOMAIN_FEATURE_NAMES, FEATURE_NAMES
 from src.models.baselines import PersistenceModel, ResidualMLPBaseline
 
 # Nome usato in config.yaml (model.name) -> classe del modello.
@@ -27,16 +27,28 @@ MODEL_REGISTRY: dict[str, type[nn.Module]] = {
 
 
 def infer_num_features(cfg: Mapping[str, Any]) -> int:
-    """Numero di feature F che il modello riceverà, dato `preprocessing.drop_features`.
+    """Numero di feature F che il modello riceverà dati `drop_features` e `domain_features`.
 
-    Di default F = 21; ogni feature rimossa per ablation lo riduce di 1.
-    Un nome sconosciuto produce un errore (probabile refuso in config.yaml).
+    Di default F = 21 + len(domain_features) - len(set(drop_features)).
+    Un nome sconosciuto o duplicato produce un errore esplicito.
     """
-    drop = list((cfg.get("preprocessing") or {}).get("drop_features") or [])
+    prep = cfg.get("preprocessing") or {}
+    drop = list(prep.get("drop_features") or [])
     unknown = [name for name in drop if name not in FEATURE_NAMES]
     if unknown:
         raise ValueError(f"drop_features contiene feature sconosciute: {unknown}.")
-    return len(FEATURE_NAMES) - len(set(drop))
+
+    domain = list(prep.get("domain_features") or [])
+    unknown_dom = [name for name in domain if name not in DOMAIN_FEATURE_NAMES]
+    if unknown_dom:
+        raise ValueError(f"domain_features contiene feature sconosciute: {unknown_dom}.")
+    if len(set(domain)) != len(domain):
+        raise ValueError(f"domain_features contiene duplicati: {domain}.")
+
+    total = len(FEATURE_NAMES) - len(set(drop)) + len(domain)
+    if total <= 0:
+        raise ValueError("Il numero totale di feature F deve essere positivo.")
+    return total
 
 
 def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.Module:

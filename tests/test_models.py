@@ -137,7 +137,7 @@ class TestBuildModel(unittest.TestCase):
         cfg = load_config()
         model = build_model(cfg)
         self.assertIsInstance(model, ResidualMLPBaseline)
-        self.assertEqual(model.num_features, N_DEFAULT_FEATURES)
+        self.assertEqual(model.num_features, infer_num_features(cfg))
         # I parametri del blocco model.params.residual_mlp vengono applicati.
         self.assertEqual(model.mlp[0].out_features, cfg["model"]["params"]["residual_mlp"]["hidden_dim"])
 
@@ -147,22 +147,31 @@ class TestBuildModel(unittest.TestCase):
 
     def test_every_registered_model_respects_the_contract(self) -> None:
         cfg = copy.deepcopy(load_config())
-        batch = make_dummy_batch(batch_size=4)
+        batch = make_dummy_batch(batch_size=4, num_features=infer_num_features(cfg))
         for name in MODEL_REGISTRY:
             cfg["model"]["name"] = name
             preds = build_model(cfg).eval()(batch)
             validate_predictions(preds, batch_size=4, require_monotonic_quantiles=True)
 
-    def test_drop_features_changes_num_features(self) -> None:
+    def test_drop_and_domain_features_change_num_features(self) -> None:
         self.assertEqual(infer_num_features({}), N_DEFAULT_FEATURES)
         self.assertEqual(infer_num_features({"preprocessing": {"drop_features": ["wind"]}}), N_DEFAULT_FEATURES - 1)
+        self.assertEqual(
+            infer_num_features({"preprocessing": {"domain_features": ["vpd", "ci_green_clear_sky"]}}),
+            N_DEFAULT_FEATURES + 2,
+        )
         with self.assertRaises(ValueError):
             infer_num_features({"preprocessing": {"drop_features": ["vento"]}})
+        with self.assertRaises(ValueError):
+            infer_num_features({"preprocessing": {"domain_features": ["clorofilla_inventata"]}})
+        with self.assertRaises(ValueError):
+            infer_num_features({"preprocessing": {"domain_features": ["vpd", "vpd"]}})
 
         cfg = copy.deepcopy(load_config())
         cfg["preprocessing"]["drop_features"] = ["wind"]
+        expected_f = infer_num_features(cfg)
         model = build_model(cfg).eval()
-        batch = make_dummy_batch(batch_size=4, num_features=N_DEFAULT_FEATURES - 1)
+        batch = make_dummy_batch(batch_size=4, num_features=expected_f)
         validate_predictions(model(batch), batch_size=4)
 
     def test_configuration_errors_are_explicit(self) -> None:

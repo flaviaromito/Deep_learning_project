@@ -9,10 +9,23 @@ import numpy as np
 import torch
 
 from src.config import PROJECT_ROOT, load_config
-from src.contract import N_DEFAULT_FEATURES, N_FUTURE, N_QUANTILES, N_TARGETS
+from src.contract import (
+    DOMAIN_CHLOROPHYLL_FEATURES,
+    DOMAIN_FEATURE_NAMES,
+    FEATURE_NAMES,
+    N_DEFAULT_FEATURES,
+    N_FUTURE,
+    N_QUANTILES,
+    N_TARGETS,
+)
 from src.preprocessing import (
+    TRAIN_DOMAIN_FEATURE_MEAN,
+    TRAIN_DOMAIN_FEATURE_VAR,
     ArcsinhScaler,
     AreaInfo,
+    apply_wind_zero_mask,
+    compute_domain_feature_stats,
+    compute_domain_features,
     make_train_val_split,
     split_areas_balanced,
     split_samples_random,
@@ -124,6 +137,92 @@ class TestArcsinhScaler(unittest.TestCase):
         self.assertAlmostEqual(scaler.eps, 1e-5)
         self.assertEqual(scaler.mean.shape, (N_DEFAULT_FEATURES,))
         self.assertEqual(scaler.target_mean.shape, (N_TARGETS,))
+
+    def test_domain_features_roundtrip_and_real_train_stats_zero_leakage(self) -> None:
+        scaler = _make_dummy_scaler()
+        rng = np.random.default_rng(12)
+        x_dom = rng.uniform(0.1, 3.0, size=(3, 8, len(DOMAIN_FEATURE_NAMES))).astype(np.float32)
+        x_dom[0, 1, 0] = np.nan
+
+        y_dom = scaler.transform_domain_features(x_dom, DOMAIN_FEATURE_NAMES)
+        x_rec = scaler.inverse_transform_domain_features(y_dom, DOMAIN_FEATURE_NAMES)
+        self.assertTrue(np.array_equal(np.isnan(y_dom), np.isnan(x_dom)))
+        valid = ~np.isnan(x_dom)
+        np.testing.assert_allclose(x_rec[valid], x_dom[valid], rtol=1e-5, atol=1e-5)
+
+        cfg = load_config()
+        train_dir = PROJECT_ROOT / cfg["data"]["root"] / cfg["data"]["splits"]["train"]
+        if train_dir.is_dir():
+            mean_calc, var_calc = compute_domain_feature_stats(train_dir, DOMAIN_FEATURE_NAMES)
+            for name in DOMAIN_FEATURE_NAMES:
+                self.assertAlmostEqual(mean_calc[name], TRAIN_DOMAIN_FEATURE_MEAN[name], places=6)
+                self.assertAlmostEqual(var_calc[name], TRAIN_DOMAIN_FEATURE_VAR[name], places=6)
+
+    def test_wind_zero_mask_and_domain_formulas_without_cross_window_leakage(self) -> None:
+        # Costruiamo 2 finestre concatenate (lunghezza 4 + lunghezza 4 = 8 righe)
+        raw = np.ones((8, N_DEFAULT_FEATURES), dtype=np.float32)
+        mask = np.zeros((8, N_DEFAULT_FEATURES), dtype=bool)
+        offsets = np.array([0, 4, 8], dtype=np.int64)
+
+        # Wind == 0.0 su riga 1, wind > 0 su riga 0, wind già NaN su riga 2
+        raw[0, 0] = 3.5
+        raw[1, 0] = 0.0
+        raw[2, 0] = np.nan
+        mask[2, 0] = True
+        val_w, msk_w = apply_wind_zero_mask(raw, mask)
+        self.assertFalse(msk_w[0, 0])
+        self.assertTrue(msk_w[1, 0])
+        self.assertTrue(np.isnan(val_w[1, 0]))
+        self.assertTrue(msk_w[2, 0])
+
+        # Impostiamo valori noti di T_avg=25°C, T_min=15°C, T_max=34°C, RH=50%, nubi=2+3+5=10
+        raw[:, 1] = 50.0   # humidity
+        raw[:, 5] = 25.0   # avg_temperature
+        raw[:, 6] = 15.0   # min_temperature
+        raw[:, 7] = 34.0   # max_temperature
+        raw[:, 8] = 2.0    # thick_clouds
+        raw[:, 9] = 3.0    # thin_clouds
+        raw[:, 10] = 5.0   # clouds_shadows
+
+        # Clear-sky solo su righe (0, 3) nella finestra 1 e (4, 7) nella finestra 2
+        mask[:, 18:21] = True
+        raw[:, 18:21] = np.nan
+        for r, (nd, gn, ev) in [(0, (0.40, 0.50, 0.30)), (3, (0.70, 0.65, 0.54)),
+                                (4, (0.20, 0.30, 0.15)), (7, (0.50, 0.48, 0.36))]:
+            mask[r, 18:21] = False
+            raw[r, 18:21] = [nd, gn, ev]
+
+        dom_h, dmsk_h = compute_domain_features(raw, mask, offsets, DOMAIN_FEATURE_NAMES, is_future=False)
+        idx = {name: i for i, name in enumerate(DOMAIN_FEATURE_NAMES)}
+
+        # Verifica formule fisiche esatte alla riga 0
+        expected_vpd = 0.6108 * np.exp((17.27 * 25.0) / (25.0 + 237.3)) * 0.5
+        self.assertAlmostEqual(float(dom_h[0, idx["vpd"]]), expected_vpd, places=5)
+        self.assertAlmostEqual(float(dom_h[0, idx["gdd"]]), 20.0, places=5)
+        self.assertAlmostEqual(float(dom_h[0, idx["heat_stress"]]), 4.0, places=5)
+        self.assertAlmostEqual(float(dom_h[0, idx["diurnal_temp_range"]]), 19.0, places=5)
+        self.assertAlmostEqual(float(dom_h[0, idx["cloud_cover_total"]]), 10.0, places=5)
+        # CI_green(0.50) = 2*0.50 / (1 - 0.50) = 2.0
+        self.assertAlmostEqual(float(dom_h[0, idx["ci_green_clear_sky"]]), 2.0, places=5)
+
+        # Nessuna interpolazione sulle righe nuvolose (1, 2, 5, 6)
+        for r in (1, 2, 5, 6):
+            for ch in DOMAIN_CHLOROPHYLL_FEATURES:
+                self.assertTrue(dmsk_h[r, idx[ch]])
+
+        # Nessun leakage tra finestra 1 (riga 3: NDVI=0.70) e finestra 2 (riga 4: prima obs della finestra 2!)
+        self.assertTrue(dmsk_h[0, idx["ndvi_slope_clear_sky"]])
+        self.assertTrue(dmsk_h[4, idx["ndvi_slope_clear_sky"]])
+        # Invece riga 3 ha slope = (0.70 - 0.40) / 3 = 0.10 e riga 7 ha slope = (0.50 - 0.20) / 3 = 0.10
+        self.assertFalse(dmsk_h[3, idx["ndvi_slope_clear_sky"]])
+        self.assertAlmostEqual(float(dom_h[3, idx["ndvi_slope_clear_sky"]]), 0.10, places=6)
+        self.assertFalse(dmsk_h[7, idx["ndvi_slope_clear_sky"]])
+        self.assertAlmostEqual(float(dom_h[7, idx["ndvi_slope_clear_sky"]]), 0.10, places=6)
+
+        # In future tutte le feature della clorofilla devono essere 100% mascherate
+        _, dmsk_f = compute_domain_features(raw, mask, offsets, DOMAIN_FEATURE_NAMES, is_future=True)
+        for ch in DOMAIN_CHLOROPHYLL_FEATURES:
+            self.assertTrue(dmsk_f[:, idx[ch]].all())
 
 
 class TestTrainValSplit(unittest.TestCase):

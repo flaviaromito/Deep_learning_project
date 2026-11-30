@@ -18,7 +18,7 @@ import main as cli
 from src.config import load_config
 from src.contract import make_dummy_batch
 from src.losses import PinballLoss
-from src.models import build_model
+from src.models import build_model, infer_num_features
 from src.train import (
     build_optimizer,
     build_scheduler,
@@ -106,7 +106,7 @@ class TestRunEpoch(unittest.TestCase):
         # Stessi 12 campioni in un batch da 12 o in 3 batch da 4: stessa loss media.
         cfg = _cfg()
         model = build_model(cfg).eval()
-        big = make_dummy_batch(12, seed=5)
+        big = make_dummy_batch(12, num_features=infer_num_features(cfg), seed=5)
         small = [{k: (v[i * 4:(i + 1) * 4] if isinstance(v, (torch.Tensor, list)) else v) for k, v in big.items()} for i in range(3)]
         # Il padding dei batch piccoli resta quello del grande: il contratto non viene controllato qui.
         criterion = PinballLoss()
@@ -116,7 +116,7 @@ class TestRunEpoch(unittest.TestCase):
 
     def test_non_finite_loss_stops_training(self) -> None:
         cfg = _cfg()
-        batch = make_dummy_batch(8)
+        batch = make_dummy_batch(8, num_features=infer_num_features(cfg))
         batch["target"] = batch["target"].clone()
         batch["target"][0, 0, 0] = float("nan")
         with self.assertRaises(RuntimeError):
@@ -155,8 +155,9 @@ class TestTrain(unittest.TestCase):
 
     def test_reload_checkpoint_gives_identical_predictions(self) -> None:
         cfg = _cfg()
+        expected_f = infer_num_features(cfg)
         train_loader, val_loader = _loaders(cfg)
-        batch = make_dummy_batch(6, seed=11)
+        batch = make_dummy_batch(6, num_features=expected_f, seed=11)
         with tempfile.TemporaryDirectory() as tmp:
             result = train(cfg, train_loader, val_loader, output_dir=tmp, verbose=False)
             expected = result.model(batch)
@@ -166,7 +167,7 @@ class TestTrain(unittest.TestCase):
             model, ckpt = load_model_from_checkpoint(Path(tmp) / "best.pt")
             torch.testing.assert_close(model(batch), expected)
             self.assertEqual(ckpt["best_epoch"], result.best_epoch)
-            self.assertEqual(ckpt["num_features"], 21)
+            self.assertEqual(ckpt["num_features"], expected_f)
             self.assertFalse(model.training)
 
     def test_checkpoint_survives_a_changed_architecture_in_config(self) -> None:
@@ -238,9 +239,10 @@ class TestTrain(unittest.TestCase):
 
     def test_works_with_dropped_feature(self) -> None:
         cfg = _cfg(epochs=2)
+        base_f = infer_num_features(cfg)
         cfg["preprocessing"]["drop_features"] = ["wind"]
         train_loader, val_loader = _loaders(cfg)
-        self.assertEqual(train_loader[0]["history"].shape[-1], 20)
+        self.assertEqual(train_loader[0]["history"].shape[-1], base_f - 1)
         result = train(cfg, train_loader, val_loader, save=False, verbose=False)
         self.assertEqual(len(result.history), 2)
 

@@ -60,6 +60,30 @@ FEATURE_NAMES: tuple[str, ...] = (
     METEO_FEATURES + CLOUD_FEATURES + TIME_FEATURES + TARGET_HISTORY_FEATURES
 )
 
+# Feature biofisiche e agrometeorologiche derivate opzionali (Domain EDA, docs/domain_eda.md):
+# 1) Canali giornalieri agrometeo + nubi (validi in history e future; oscurati in future se use_future_meteo=False)
+DOMAIN_METEO_CLOUD_FEATURES: tuple[str, ...] = (
+    "vpd",
+    "gdd",
+    "heat_stress",
+    "diurnal_temp_range",
+    "cloud_cover_total",
+)
+
+# 2) Canali bio-ottici e dinamici della clorofilla (validi solo sui passaggi clear-sky di history;
+#    SEMPRE mascherati al 100% in future per zero data leakage, esattamente come TARGET_HISTORY_FEATURES)
+DOMAIN_CHLOROPHYLL_FEATURES: tuple[str, ...] = (
+    "ci_green_clear_sky",
+    "green_red_ratio_clear_sky",
+    "ndvi_slope_clear_sky",
+    "gndvi_slope_clear_sky",
+    "evi_slope_clear_sky",
+)
+
+DOMAIN_FEATURE_NAMES: tuple[str, ...] = (
+    DOMAIN_METEO_CLOUD_FEATURES + DOMAIN_CHLOROPHYLL_FEATURES
+)
+
 TARGET_NAMES: tuple[str, ...] = (
     "avg_NDVI_clear_sky",
     "avg_GNDVI_clear_sky",

@@ -15,6 +15,9 @@ from torch.utils.data import DataLoader
 
 from src.config import PROJECT_ROOT, load_config
 from src.contract import (
+    DOMAIN_CHLOROPHYLL_FEATURES,
+    DOMAIN_FEATURE_NAMES,
+    DOMAIN_METEO_CLOUD_FEATURES,
     FEATURE_NAMES,
     METEO_CLOUD_FEATURES,
     N_DEFAULT_FEATURES,
@@ -148,7 +151,9 @@ class TestPreprocessingConfig(unittest.TestCase):
         self.assertTrue(prep.dynamic_padding)
         self.assertFalse(prep.use_climate)
         self.assertTrue(prep.use_future_meteo)
-        self.assertEqual(prep.num_features, N_DEFAULT_FEATURES)
+        self.assertTrue(prep.mask_wind_zeros)
+        self.assertEqual(prep.domain_features, DOMAIN_FEATURE_NAMES)
+        self.assertEqual(prep.num_features, N_DEFAULT_FEATURES + len(DOMAIN_FEATURE_NAMES))
 
     def test_rejects_invalid_invariants(self) -> None:
         with self.assertRaises(ValueError):
@@ -157,6 +162,10 @@ class TestPreprocessingConfig(unittest.TestCase):
             PreprocessingConfig(use_climate=True)
         with self.assertRaises(ValueError):
             PreprocessingConfig(drop_features=("feature_inesistente",))
+        with self.assertRaises(ValueError):
+            PreprocessingConfig(domain_features=("feature_dominio_inesistente",))
+        with self.assertRaises(ValueError):
+            PreprocessingConfig(domain_features=("vpd", "vpd"))
         with self.assertRaises(ValueError):
             PreprocessingConfig(max_seq_len=2)
 
@@ -340,10 +349,68 @@ class TestSyntheticDatasetAndCollate(unittest.TestCase):
             self.assertTrue((preds_raw[..., 0] <= preds_raw[..., 1]).all().item())
             self.assertTrue((preds_raw[..., 1] <= preds_raw[..., 2]).all().item())
 
+    def test_domain_features_and_wind_zero_masking_pipeline(self) -> None:
+        scaler = _make_dummy_scaler()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_a = _write_synthetic_area(
+                root, "AREA_DOM", hist_lens=[12, 16], fut_lens=[15, 20], climate="Csa", seed=21
+            )
+            # Forziamo wind == 0.0 al giorno 0 di history e future del primo campione
+            with np.load(root / "AREA_DOM.npz", allow_pickle=True) as d:
+                data = {k: d[k] for k in d.files}
+            data["history"][0][0, 0] = 0.0
+            data["history_mask"][0][0, 0] = False
+            data["history"][0][1, 0] = 2.5
+            data["history_mask"][0][1, 0] = False
+            data["future"][0][0, 0] = 0.0
+            data["future_mask"][0][0, 0] = False
+            np.savez(root / "AREA_DOM.npz", **data)
+
+            # Anche rimuovendo humidity e GNDVI grezzi, vpd e ci_green_clear_sky vengono calcolati prima!
+            prep = PreprocessingConfig(
+                mask_wind_zeros=True,
+                domain_features=DOMAIN_FEATURE_NAMES,
+                drop_features=("humidity", "target_history_avg_GNDVI_clear_sky"),
+                use_future_meteo=False,
+            )
+            ds = VegetationDataset(root, scaler=scaler, preprocessing=prep)
+            expected_f = N_DEFAULT_FEATURES - 2 + len(DOMAIN_FEATURE_NAMES)
+            self.assertEqual(ds.num_features, expected_f)
+
+            s0 = ds[0]
+            feat_map = {name: i for i, name in enumerate(ds.feature_names)}
+
+            # wind == 0.0 mascherato e riempito con 0.0, wind == 2.5 mantenuto valido
+            self.assertTrue(s0["history_mask"][0, feat_map["wind"]].item())
+            self.assertEqual(s0["history"][0, feat_map["wind"]].item(), 0.0)
+            self.assertFalse(s0["history_mask"][1, feat_map["wind"]].item())
+
+            # Sulle date nuvolose (es. giorno 1) tutte le feature della clorofilla sono mascherate (zero interpolazione)
+            for ch in DOMAIN_CHLOROPHYLL_FEATURES:
+                self.assertTrue(s0["history_mask"][1, feat_map[ch]].item())
+                self.assertEqual(s0["history"][1, feat_map[ch]].item(), 0.0)
+
+            # All'ultimo giorno clear-sky t0 (lh - 1 = 11), sia ci_green sia le 3 slope sono osservate e finite
+            for ch in DOMAIN_CHLOROPHYLL_FEATURES:
+                self.assertFalse(s0["history_mask"][11, feat_map[ch]].item())
+            # Al primo giorno clear-sky t_-2 (0), ci_green è osservata ma le slope non hanno precedente -> mascherate
+            self.assertFalse(s0["history_mask"][0, feat_map["ci_green_clear_sky"]].item())
+            self.assertTrue(s0["history_mask"][0, feat_map["gndvi_slope_clear_sky"]].item())
+
+            # In future: 100% mascherate sia le feature clorofilla sia (con use_future_meteo=False) quelle meteo/nubi di dominio
+            for ch in DOMAIN_CHLOROPHYLL_FEATURES + DOMAIN_METEO_CLOUD_FEATURES:
+                self.assertTrue(s0["future_mask"][:, feat_map[ch]].all().item())
+                self.assertTrue((s0["future"][:, feat_map[ch]] == 0.0).all().item())
+
+            batch = collate_vegetation_batch([ds[0], ds[1]])
+            validate_batch(batch, expected_num_features=expected_f)
+
 
 class TestRealDataLoaders(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = load_config()
+        self.expected_f = PreprocessingConfig.from_config(self.cfg).num_features
         self.data_root = PROJECT_ROOT / self.cfg["data"]["root"]
         if not (self.data_root / self.cfg["data"]["splits"]["train"]).is_dir():
             self.skipTest("DATA/ non presente nel workspace.")
@@ -360,7 +427,7 @@ class TestRealDataLoaders(unittest.TestCase):
 
         for name, loader in loaders.items():
             for step, batch in enumerate(loader):
-                validate_batch(batch, expected_num_features=N_DEFAULT_FEATURES)
+                validate_batch(batch, expected_num_features=self.expected_f)
                 if step >= 2:
                     break
 
@@ -369,7 +436,7 @@ class TestRealDataLoaders(unittest.TestCase):
         self.assertEqual(len(ds_ood_s), 25576)
         loader = DataLoader(ds_ood_s, batch_size=128, shuffle=False, collate_fn=VegetationCollateFn())
         batch = next(iter(loader))
-        validate_batch(batch, expected_num_features=N_DEFAULT_FEATURES)
+        validate_batch(batch, expected_num_features=self.expected_f)
         self.assertTrue(all(c == "unknown" for c in batch["climate"]))
 
     def test_real_train_val_area_split_dataloaders(self) -> None:
@@ -390,7 +457,7 @@ class TestRealDataLoaders(unittest.TestCase):
 
         for split_name in ("train", "val"):
             batch = next(iter(loaders[split_name]))
-            validate_batch(batch, expected_num_features=N_DEFAULT_FEATURES)
+            validate_batch(batch, expected_num_features=self.expected_f)
 
     def test_real_train_val_random_split(self) -> None:
         cfg_rand = copy.deepcopy(self.cfg)
@@ -399,7 +466,7 @@ class TestRealDataLoaders(unittest.TestCase):
         ds_va = build_dataset("val", cfg_rand)
         self.assertEqual(len(ds_va), int(round(104699 * 0.15)))
         batch = collate_vegetation_batch([ds_va[0], ds_va[1], ds_va[-1]])
-        validate_batch(batch, expected_num_features=N_DEFAULT_FEATURES)
+        validate_batch(batch, expected_num_features=self.expected_f)
 
 
 if __name__ == "__main__":

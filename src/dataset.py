@@ -32,6 +32,9 @@ from torch.utils.data import DataLoader, Dataset
 from src.config import PROJECT_ROOT, load_config
 from src.contract import (
     Batch,
+    DOMAIN_CHLOROPHYLL_FEATURES,
+    DOMAIN_FEATURE_NAMES,
+    DOMAIN_METEO_CLOUD_FEATURES,
     FEATURE_NAMES,
     METEO_CLOUD_FEATURES,
     N_DEFAULT_FEATURES,
@@ -40,7 +43,13 @@ from src.contract import (
     TARGET_HISTORY_FEATURES,
     TARGET_NAMES,
 )
-from src.preprocessing import ArcsinhScaler, TrainValSplit, make_train_val_split
+from src.preprocessing import (
+    ArcsinhScaler,
+    TrainValSplit,
+    apply_wind_zero_mask,
+    compute_domain_features,
+    make_train_val_split,
+)
 
 # Indici canonici dei 3 indici vegetativi in history/future prima di drop_features
 _TARGET_HISTORY_COL_INDICES: tuple[int, ...] = tuple(
@@ -67,6 +76,8 @@ class PreprocessingConfig:
     use_future_meteo: bool = True
     drop_features: tuple[str, ...] = ()
     add_delta_t: bool = True
+    mask_wind_zeros: bool = False
+    domain_features: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.mask_true_is_missing:
@@ -93,8 +104,19 @@ class PreprocessingConfig:
                 f"Feature non riconosciute in preprocessing.drop_features: {unknown_features}. "
                 f"Feature valide: {list(FEATURE_NAMES)}."
             )
-        if len(set(self.drop_features)) >= N_DEFAULT_FEATURES:
-            raise ValueError("Impossibile rimuovere tutte le feature in preprocessing.drop_features.")
+        if len(set(self.drop_features)) >= N_DEFAULT_FEATURES and len(self.domain_features) == 0:
+            raise ValueError("Impossibile rimuovere tutte le feature senza lasciare alcun canale di input.")
+
+        unknown_domain = [f for f in self.domain_features if f not in DOMAIN_FEATURE_NAMES]
+        if unknown_domain:
+            raise ValueError(
+                f"Feature non riconosciute in preprocessing.domain_features: {unknown_domain}. "
+                f"Feature di dominio valide: {list(DOMAIN_FEATURE_NAMES)}."
+            )
+        if len(set(self.domain_features)) != len(self.domain_features):
+            raise ValueError(
+                f"Duplicati non ammessi in preprocessing.domain_features: {list(self.domain_features)}."
+            )
 
     @classmethod
     def from_config(cls, cfg: Mapping[str, Any] | None = None) -> "PreprocessingConfig":
@@ -103,6 +125,7 @@ class PreprocessingConfig:
             cfg = load_config()
         prep = cfg.get("preprocessing", {})
         drop_raw = prep.get("drop_features") or []
+        domain_raw = prep.get("domain_features") or []
         return cls(
             normalize_features=bool(prep.get("normalize_features", True)),
             normalize_targets=bool(prep.get("normalize_targets", True)),
@@ -114,23 +137,30 @@ class PreprocessingConfig:
             use_future_meteo=bool(prep.get("use_future_meteo", True)),
             drop_features=tuple(str(f) for f in drop_raw),
             add_delta_t=bool(prep.get("add_delta_t", True)),
+            mask_wind_zeros=bool(prep.get("mask_wind_zeros", False)),
+            domain_features=tuple(str(f) for f in domain_raw),
         )
 
     @property
     def kept_feature_indices(self) -> tuple[int, ...]:
-        """Indici 0-based delle feature mantenute rispetto all'ordine canonico `FEATURE_NAMES`."""
+        """Indici 0-based delle feature grezze mantenute rispetto all'ordine canonico `FEATURE_NAMES`."""
         dropped = set(self.drop_features)
         return tuple(i for i, name in enumerate(FEATURE_NAMES) if name not in dropped)
 
     @property
-    def kept_feature_names(self) -> tuple[str, ...]:
-        """Nomi delle feature mantenute nell'ordine canonico."""
+    def kept_raw_feature_names(self) -> tuple[str, ...]:
+        """Nomi delle sole feature grezze mantenute nell'ordine canonico."""
         return tuple(FEATURE_NAMES[i] for i in self.kept_feature_indices)
+
+    @property
+    def kept_feature_names(self) -> tuple[str, ...]:
+        """Nomi di tutte le feature nel batch (grezze mantenute + feature di dominio)."""
+        return self.kept_raw_feature_names + self.domain_features
 
     @property
     def num_features(self) -> int:
         """Numero effettivo di feature `F` nei tensori `history` e `future`."""
-        return len(self.kept_feature_indices)
+        return len(self.kept_feature_indices) + len(self.domain_features)
 
 
 # =============================================================================
@@ -243,16 +273,17 @@ class VegetationDataset(Dataset[dict[str, Any]]):
             if requested_indices.size == 0:
                 raise ValueError("`indices` non può essere vuoto.")
 
-        # Indici feature mantenuti e colonne speciali nello spazio post-drop
+        # Indici feature mantenuti e colonne speciali nello spazio post-drop + dominio
         kept_indices = self.preprocessing.kept_feature_indices
+        domain_names = self.preprocessing.domain_features
         self.feature_names: tuple[str, ...] = self.preprocessing.kept_feature_names
         self.num_features: int = self.preprocessing.num_features
         kept_idx_arr = np.asarray(kept_indices, dtype=np.int64)
         all_kept = len(kept_indices) == N_DEFAULT_FEATURES
 
-        # Colonne target e meteo/nuvole nello spazio delle feature mantenute
-        target_set = set(TARGET_HISTORY_FEATURES)
-        meteo_cloud_set = set(METEO_CLOUD_FEATURES)
+        # Colonne target/clorofilla (sempre mascherate in future) e meteo/nuvole nello spazio finale
+        target_set = set(TARGET_HISTORY_FEATURES) | set(DOMAIN_CHLOROPHYLL_FEATURES)
+        meteo_cloud_set = set(METEO_CLOUD_FEATURES) | set(DOMAIN_METEO_CLOUD_FEATURES)
         future_target_cols = np.asarray(
             [i for i, name in enumerate(self.feature_names) if name in target_set],
             dtype=np.int64,
@@ -352,12 +383,14 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                 if n_sel == 0:
                     continue
 
-                # Estrae last_obs PRIMA di qualsiasi drop_features
+                # Estrae last_obs PRIMA di qualsiasi drop_features o trasformazione
                 area_last_obs = np.empty((n_sel, N_TARGETS), dtype=np.float32)
                 area_h_list: list[np.ndarray] = []
                 area_hm_list: list[np.ndarray] = []
                 area_f_list: list[np.ndarray] = []
                 area_fm_list: list[np.ndarray] = []
+                area_h_lens: list[int] = []
+                area_f_lens: list[int] = []
 
                 for i in range(n_sel):
                     h_i = np.asarray(h_iter[i], dtype=np.float32)
@@ -366,42 +399,87 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                     fm_i = np.asarray(fm_iter[i], dtype=bool)
 
                     area_last_obs[i] = _extract_last_obs(h_i)
+                    lh_i = int(h_i.shape[0])
+                    lf_i = int(f_i.shape[0])
 
-                    if not all_kept:
-                        h_i = h_i[:, kept_idx_arr]
-                        hm_i = hm_i[:, kept_idx_arr]
-                        f_i = f_i[:, kept_idx_arr]
-                        fm_i = fm_i[:, kept_idx_arr]
-
-                    hist_lens.append(int(h_i.shape[0]))
-                    fut_lens.append(int(f_i.shape[0]))
+                    area_h_lens.append(lh_i)
+                    area_f_lens.append(lf_i)
+                    hist_lens.append(lh_i)
+                    fut_lens.append(lf_i)
                     area_h_list.append(h_i)
                     area_hm_list.append(hm_i)
                     area_f_list.append(f_i)
                     area_fm_list.append(fm_i)
 
-                # Concatena per area e applica normalizzazione/masking in modo vettorizzato
-                h_cat = np.concatenate(area_h_list, axis=0)
-                hm_cat = np.concatenate(area_hm_list, axis=0) | ~np.isfinite(h_cat)
+                # Concatena le sequenze grezze (21 colonne) dell'area per elaborazione vettorizzata
+                h_raw_cat = np.concatenate(area_h_list, axis=0)
+                hm_raw_cat = np.concatenate(area_hm_list, axis=0) | ~np.isfinite(h_raw_cat)
 
-                f_cat = np.concatenate(area_f_list, axis=0)
-                fm_cat = np.concatenate(area_fm_list, axis=0) | ~np.isfinite(f_cat)
+                f_raw_cat = np.concatenate(area_f_list, axis=0)
+                fm_raw_cat = np.concatenate(area_fm_list, axis=0) | ~np.isfinite(f_raw_cat)
 
-                # In future le colonne target sono SEMPRE mascherate (zero leakage)
-                if future_target_cols.size > 0:
-                    fm_cat[:, future_target_cols] = True
-                # Ablation: oscura meteo+nuvole futuri se use_future_meteo=False
-                if not self.preprocessing.use_future_meteo and future_meteo_cols.size > 0:
-                    fm_cat[:, future_meteo_cols] = True
+                # Trattamento anomalia wind == 0 (stazioni E-OBS mancanti codificate con 0.0)
+                if self.preprocessing.mask_wind_zeros:
+                    h_raw_cat, hm_raw_cat = apply_wind_zero_mask(h_raw_cat, hm_raw_cat)
+                    f_raw_cat, fm_raw_cat = apply_wind_zero_mask(f_raw_cat, fm_raw_cat)
 
+                # Calcolo feature di dominio sulle unità fisiche grezze PRIMA di drop_features e scaling
+                if domain_names:
+                    area_h_offsets = np.zeros(n_sel + 1, dtype=np.int64)
+                    np.cumsum(area_h_lens, out=area_h_offsets[1:])
+                    area_f_offsets = np.zeros(n_sel + 1, dtype=np.int64)
+                    np.cumsum(area_f_lens, out=area_f_offsets[1:])
+
+                    h_dom, hm_dom = compute_domain_features(
+                        h_raw_cat, hm_raw_cat, area_h_offsets, domain_names, is_future=False
+                    )
+                    f_dom, fm_dom = compute_domain_features(
+                        f_raw_cat, fm_raw_cat, area_f_offsets, domain_names, is_future=True
+                    )
+                else:
+                    h_dom = hm_dom = f_dom = fm_dom = None
+
+                # Selezione colonne grezze mantenute (drop_features)
+                if all_kept:
+                    h_kept, hm_kept = h_raw_cat, hm_raw_cat
+                    f_kept, fm_kept = f_raw_cat, fm_raw_cat
+                else:
+                    h_kept = h_raw_cat[:, kept_idx_arr]
+                    hm_kept = hm_raw_cat[:, kept_idx_arr]
+                    f_kept = f_raw_cat[:, kept_idx_arr]
+                    fm_kept = fm_raw_cat[:, kept_idx_arr]
+
+                # Normalizzazione standardization_arcsinh (solo statistiche del train)
                 if self.preprocessing.normalize_features:
                     assert self.scaler is not None
-                    feat_idx_arg = None if all_kept else kept_indices
-                    h_cat = self.scaler.transform_features(h_cat, feature_indices=feat_idx_arg)
-                    f_cat = self.scaler.transform_features(f_cat, feature_indices=feat_idx_arg)
-                    # Qualsiasi non-finito post-scaling resta marcato nella maschera
-                    hm_cat |= ~np.isfinite(h_cat)
-                    fm_cat |= ~np.isfinite(f_cat)
+                    if kept_idx_arr.size > 0:
+                        feat_idx_arg = None if all_kept else kept_indices
+                        h_kept = self.scaler.transform_features(h_kept, feature_indices=feat_idx_arg)
+                        f_kept = self.scaler.transform_features(f_kept, feature_indices=feat_idx_arg)
+                    if domain_names and h_dom is not None and f_dom is not None:
+                        h_dom = self.scaler.transform_domain_features(h_dom, domain_names)
+                        f_dom = self.scaler.transform_domain_features(f_dom, domain_names)
+
+                # Concatenazione canali [grezzi mantenuti | dominio]
+                if domain_names and h_dom is not None and hm_dom is not None and f_dom is not None and fm_dom is not None:
+                    h_cat = np.concatenate([h_kept, h_dom], axis=-1) if kept_idx_arr.size > 0 else h_dom
+                    hm_cat = np.concatenate([hm_kept, hm_dom], axis=-1) if kept_idx_arr.size > 0 else hm_dom
+                    f_cat = np.concatenate([f_kept, f_dom], axis=-1) if kept_idx_arr.size > 0 else f_dom
+                    fm_cat = np.concatenate([fm_kept, fm_dom], axis=-1) if kept_idx_arr.size > 0 else fm_dom
+                else:
+                    h_cat, hm_cat = h_kept, hm_kept
+                    f_cat, fm_cat = f_kept, fm_kept
+
+                # Qualsiasi non-finito resta marcato nella maschera
+                hm_cat = hm_cat | ~np.isfinite(h_cat)
+                fm_cat = fm_cat | ~np.isfinite(f_cat)
+
+                # In future le colonne target e clorofilla clear-sky sono SEMPRE mascherate (zero leakage)
+                if future_target_cols.size > 0:
+                    fm_cat[:, future_target_cols] = True
+                # Ablation: oscura meteo+nuvole (grezzi e derivati) futuri se use_future_meteo=False
+                if not self.preprocessing.use_future_meteo and future_meteo_cols.size > 0:
+                    fm_cat[:, future_meteo_cols] = True
 
                 fill_val = np.float32(self.preprocessing.nan_fill_value)
                 h_cat = np.where(hm_cat, fill_val, h_cat).astype(np.float32, copy=False)
