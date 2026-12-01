@@ -27,6 +27,7 @@ def _build_parser() -> argparse.ArgumentParser:
     train = sub.add_parser("train", help="addestra il modello indicato in config.yaml")
     train.add_argument("--config", type=Path, default=None, help="file di configurazione (default: config.yaml)")
     train.add_argument("--dummy", action="store_true", help="usa batch sintetici invece dei dati in DATA/")
+    train.add_argument("--model", default=None, help="sovrascrive model.name (es. persistence, residual_mlp, gru_encdec, transformer)")
     train.add_argument("--name", default=None, help="sovrascrive output.experiment_name")
     train.add_argument("--epochs", type=int, default=None, help="sovrascrive training.epochs")
     train.add_argument("--output-dir", type=Path, default=None, help="cartella esatta degli output (default: runs/<name>)")
@@ -38,6 +39,8 @@ def _run_train(args: argparse.Namespace) -> int:
     from src.train import make_dummy_loaders, train
 
     cfg = load_config(args.config) if args.config is not None else load_config()
+    if args.model is not None:
+        cfg["model"]["name"] = args.model
     if args.name is not None:
         cfg["output"]["experiment_name"] = args.name
     if args.epochs is not None:

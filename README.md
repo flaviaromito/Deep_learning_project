@@ -371,10 +371,11 @@ Le baseline sono in [`src/models/baselines.py`](src/models/baselines.py) e si sc
 Il ciclo di addestramento è in [`src/train.py`](src/train.py) e si lancia da [`main.py`](main.py) (test in `tests/test_train.py`).
 
 ```bash
-python main.py train                          # addestra il modello di config.yaml sui dati veri
-python main.py train --dummy                  # prova la pipeline con batch sintetici (senza DATA/)
-python main.py train --epochs 5 --name prova  # override di epoche e nome dell'esperimento
-python main.py train --output-dir runs/mio    # cartella esatta degli output
+python main.py train                                         # addestra il modello di config.yaml sui dati veri
+python main.py train --model gru_encdec --name gru_encdec    # sceglie il modello e il nome da terminale
+python main.py train --dummy                                 # prova la pipeline con batch sintetici (senza DATA/)
+python main.py train --epochs 5 --name prova                 # override di epoche e nome dell'esperimento
+python main.py train --output-dir runs/mio                   # cartella esatta degli output
 ```
 
 Per ogni epoca addestra sul train, misura la Pinball Loss sulla validazione (il sottoinsieme del train separato per area) e aggiorna il learning rate. Tutto è configurabile dalla sezione `training` di `config.yaml`:

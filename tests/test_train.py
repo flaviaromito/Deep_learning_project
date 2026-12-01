@@ -264,10 +264,12 @@ class TestTrain(unittest.TestCase):
 class TestCommandLine(unittest.TestCase):
     def test_train_dummy_runs_and_writes_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            code = cli.main(["train", "--dummy", "--epochs", "2", "--output-dir", tmp])
+            code = cli.main(["train", "--dummy", "--model", "persistence", "--epochs", "2", "--output-dir", tmp])
             self.assertEqual(code, 0)
             self.assertTrue((Path(tmp) / "best.pt").is_file())
             self.assertTrue((Path(tmp) / "history.json").is_file())
+            _, ckpt = load_model_from_checkpoint(Path(tmp) / "best.pt")
+            self.assertEqual(ckpt["config"]["model"]["name"], "persistence")
 
     def test_unknown_command_is_rejected(self) -> None:
         with self.assertRaises(SystemExit):
