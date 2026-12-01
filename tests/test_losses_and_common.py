@@ -184,6 +184,22 @@ class TestMonotonicQuantileHead(unittest.TestCase):
         with self.assertRaises(ValueError):
             MonotonicQuantileHead(in_features=16, head_hidden_dim=0)
 
+    def test_last_obs_skip_connection_conditions_interval_widths(self) -> None:
+        # Con condition_on_last_obs=True (default quando residual=True), cambiare
+        # last_obs deve poter modificare anche le ampiezze asimmetriche (q50-q10, q90-q50).
+        torch.manual_seed(0)
+        head = MonotonicQuantileHead(in_features=16, residual=True, head_hidden_dim=12)
+        for sub_head in head.target_heads:
+            torch.nn.init.normal_(sub_head[-1].weight, std=0.2)
+
+        x = torch.randn(4, 3, 16)
+        p_low = head(x, torch.full((4, 3), -1.0))
+        p_high = head(x, torch.full((4, 3), 1.5))
+
+        spread_low_1 = p_low[..., 1] - p_low[..., 0]
+        spread_low_2 = p_high[..., 1] - p_high[..., 0]
+        self.assertFalse(torch.allclose(spread_low_1, spread_low_2))
+
 
 class TestStepFeaturesAndTimeEncoding(unittest.TestCase):
     """Input mask-aware e codifica temporale su feature variabili e sequenze lunghe."""

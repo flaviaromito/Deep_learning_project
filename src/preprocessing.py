@@ -51,7 +51,8 @@ _COL_GNDVI = FEATURE_NAMES.index("target_history_avg_GNDVI_clear_sky")
 _COL_EVI = FEATURE_NAMES.index("target_history_avg_EVI_clear_sky")
 
 # Statistiche (media e varianza) calcolate ESCLUSIVAMENTE sulle osservazioni valide di
-# `DATA/train_multi_output_clear_sky` (104.699 finestre, zero data leakage verso id/ood_s/ood_t).
+# `DATA/train_multi_output_clear_sky` (tutte le 84 aree del train, coerentemente con lo
+# `scaler.json` fornito dai docenti; zero data leakage verso gli split di test id/ood_s/ood_t).
 # Verificate tramite `compute_domain_feature_stats()` nei test unitari.
 TRAIN_DOMAIN_FEATURE_MEAN: dict[str, float] = {
     "vpd": 0.711054248409,
@@ -78,6 +79,14 @@ TRAIN_DOMAIN_FEATURE_VAR: dict[str, float] = {
     "gndvi_slope_clear_sky": 0.000220884088,
     "evi_slope_clear_sky": 0.000213312117,
 }
+
+# Statistiche (media e varianza) del solo vento positivo (`wind > 0.0`) sulle osservazioni
+# storiche valide di `DATA/train_multi_output_clear_sky` (escludendo gli zeri anomali
+# delle 32/84 aree con stazioni E-OBS mancanti). Usate da `ArcsinhScaler.from_config`
+# quando `preprocessing.mask_wind_zeros: true`, così il vento valido resta centrato su 0.0
+# invece di essere spostato verso l'alto dalle statistiche di `scaler.json` (stimate con il 52.3% di zeri).
+TRAIN_WIND_POSITIVE_MEAN: float = 2.540522890859
+TRAIN_WIND_POSITIVE_VAR: float = 1.153604064830
 
 
 # =============================================================================
@@ -313,6 +322,33 @@ def compute_domain_feature_stats(
     return mean_dict, var_dict
 
 
+def compute_positive_wind_stats(train_dir: str | Path) -> tuple[float, float]:
+    """Calcola `(mean, var)` del solo vento positivo (`wind > 0.0`) su `history` del `train`."""
+    split_path = Path(train_dir)
+    npz_files = sorted(split_path.glob("*.npz"))
+    if not npz_files:
+        raise FileNotFoundError(f"Nessun file .npz trovato in {split_path}")
+
+    total_sum = 0.0
+    total_sq = 0.0
+    total_cnt = 0
+    for npz_path in npz_files:
+        with np.load(npz_path, allow_pickle=True) as d:
+            h_cat = np.concatenate([w[:, _COL_WIND] for w in d["history"]]).astype(np.float64)
+            hm_cat = np.concatenate([m[:, _COL_WIND] for m in d["history_mask"]])
+        valid = (~hm_cat) & np.isfinite(h_cat) & (h_cat > 0.0)
+        v = h_cat[valid]
+        total_sum += float(v.sum())
+        total_sq += float(np.dot(v, v))
+        total_cnt += int(v.size)
+
+    if total_cnt == 0:
+        raise ValueError("Nessuna osservazione positiva di vento trovata nel train.")
+    mean = total_sum / total_cnt
+    var = max(total_sq / total_cnt - mean ** 2, 0.0)
+    return float(mean), float(var)
+
+
 # =============================================================================
 # 1. Scaler standardization_arcsinh (solo da scaler.json del train)
 # =============================================================================
@@ -423,6 +459,27 @@ class ArcsinhScaler:
             mode=str(data.get("mode", "")),
         )
 
+    def with_positive_wind_stats(
+        self,
+        wind_mean: float = TRAIN_WIND_POSITIVE_MEAN,
+        wind_var: float = TRAIN_WIND_POSITIVE_VAR,
+    ) -> "ArcsinhScaler":
+        """Restituisce una copia dello scaler con `mean/var` del vento stimati sul solo `wind > 0`."""
+        new_mean = self.mean.copy()
+        new_var = self.var.copy()
+        new_mean[_COL_WIND] = float(wind_mean)
+        new_var[_COL_WIND] = float(wind_var)
+        return ArcsinhScaler(
+            mean=new_mean,
+            var=new_var,
+            target_mean=self.target_mean,
+            target_var=self.target_var,
+            eps=self.eps,
+            mode=self.mode,
+            domain_mean=self.domain_mean,
+            domain_var=self.domain_var,
+        )
+
     @classmethod
     def from_config(
         cls,
@@ -430,12 +487,20 @@ class ArcsinhScaler:
         *,
         project_root: Path = PROJECT_ROOT,
     ) -> "ArcsinhScaler":
-        """Carica lo scaler del train indicato in `config.yaml` (`data.scaler_file`)."""
+        """Carica lo scaler del train indicato in `config.yaml` (`data.scaler_file`).
+
+        Se `preprocessing.mask_wind_zeros` è True, sostituisce le statistiche della
+        colonna `wind` con quelle calcolate sul solo vento positivo (`wind > 0.0`)
+        del train, evitando lo shift statistico dovuto al 52.3% di zeri mascherati.
+        """
         if cfg is None:
             cfg = load_config()
         data_cfg = cfg["data"]
         scaler_path = Path(project_root) / data_cfg["root"] / data_cfg["scaler_file"]
-        return cls.from_json(scaler_path)
+        scaler = cls.from_json(scaler_path)
+        if bool((cfg.get("preprocessing") or {}).get("mask_wind_zeros", False)):
+            scaler = scaler.with_positive_wind_stats()
+        return scaler
 
     # ------------------------------------------------------------------
     # Helper interni per NumPy e PyTorch

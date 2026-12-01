@@ -77,7 +77,7 @@ model:
       num_layers: 2           # strati nascosti (Linear -> LayerNorm -> GELU -> Dropout)
       dropout: 0.1
       time_dim: 16            # dimensione della codifica sinusoidale dell'orizzonte (pari)
-      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
+      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
     gru_encdec:
       hidden_dim: 96          # stato nascosto della GRU e della codifica temporale (pari)
@@ -85,7 +85,7 @@ model:
       dropout: 0.15
       bidirectional_encoder: true  # BiGRU su history (tutta nota a t0); Decoder sempre causale
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
-      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
+      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
     transformer:
       d_model: 64             # dimensione dei token del Transformer (pari e divisibile per nhead)
@@ -94,8 +94,9 @@ model:
       num_decoder_layers: 2   # strati del Decoder causale con cross-attention su future
       dim_feedforward: 192    # dimensione interna del blocco FFN
       dropout: 0.15
+      use_gating: true        # true: gating GLU stile TFT in ingresso (false per ablation)
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
-      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
+      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
 
 # -----------------------------------------------------------------------------
@@ -113,8 +114,8 @@ training:
   gradient_clip: 1.0          # norma massima del gradiente; null per disattivare
   early_stopping_patience: 10 # epoche senza miglioramento in validazione; null per disattivare
   loss: pinball               # pinball (Pinball Loss sui quantili di task.quantiles)
-  coupling_weight: 0.0        # penalità opzionale |ΔNDVI - ΔGNDVI| (0.0 = spenta, Pinball pura)
-  device: auto                # auto | cpu | cuda
+  coupling_weight: 0.0        # penalità opzionale |ΔNDVI - ΔGNDVI| solo in train (val resta Pinball pura; 0.0 = spenta)
+  device: auto                # auto (cuda -> mps -> cpu) | cpu | cuda | mps
 
 # -----------------------------------------------------------------------------
 # Output

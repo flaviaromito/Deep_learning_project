@@ -39,7 +39,7 @@ import yaml
 from torch import nn
 
 from src.config import PROJECT_ROOT
-from src.contract import make_dummy_batch, move_batch_to_device, validate_batch
+from src.contract import QUANTILES, make_dummy_batch, move_batch_to_device, validate_batch
 from src.losses import PinballLoss, build_loss
 from src.models import build_model, infer_num_features
 
@@ -69,15 +69,27 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def _mps_available() -> bool:
+    """True se è disponibile la GPU Apple Silicon (MPS su macOS)."""
+    mps = getattr(torch.backends, "mps", None)
+    return bool(mps is not None and mps.is_available())
+
+
 def resolve_device(name: str = "auto") -> torch.device:
-    """Traduce `training.device` di config.yaml: "auto" usa la GPU se disponibile, altrimenti la CPU."""
+    """Traduce `training.device` di config.yaml: "auto" sceglie cuda -> mps -> cpu."""
     name = str(name).lower()
     if name == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if _mps_available():
+            return torch.device("mps")
+        return torch.device("cpu")
     if name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("training.device = 'cuda' ma nessuna GPU CUDA è disponibile: usa 'auto' o 'cpu'.")
-    if name not in ("cpu", "cuda"):
-        raise ValueError(f"training.device deve essere 'auto', 'cpu' o 'cuda', trovato {name!r}.")
+    if name == "mps" and not _mps_available():
+        raise RuntimeError("training.device = 'mps' ma Apple MPS non è disponibile: usa 'auto' o 'cpu'.")
+    if name not in ("cpu", "cuda", "mps"):
+        raise ValueError(f"training.device deve essere 'auto', 'cpu', 'cuda' o 'mps', trovato {name!r}.")
     return torch.device(name)
 
 
@@ -351,7 +363,12 @@ def train(
 
     num_features = infer_num_features(cfg)
     model = build_model(cfg, num_features).to(device)
-    criterion = build_loss(cfg).to(device)
+    train_criterion = build_loss(cfg).to(device)
+    # In validazione monitoriamo SEMPRE la sola Pinball Loss pura (coupling_weight=0.0):
+    # così `val_loss` ed early stopping sono 100% confrontabili anche tra esperimenti
+    # con `coupling_weight = 0.0` e `coupling_weight > 0`.
+    quantiles = cfg.get("task", {}).get("quantiles", QUANTILES)
+    val_criterion = PinballLoss(quantiles=quantiles, coupling_weight=0.0).to(device)
 
     params = [p for p in model.parameters() if p.requires_grad]
     trainable = len(params) > 0
@@ -387,12 +404,12 @@ def train(
         start = time.time()
         lr = optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
 
-        # Training (o sola misura, per i modelli senza parametri) e validazione.
+        # Training (eventualmente con coupling_weight > 0) e validazione (sempre Pinball pura).
         train_loss = run_epoch(
-            model, train_loader, criterion, device,
+            model, train_loader, train_criterion, device,
             optimizer=optimizer, grad_clip=grad_clip, check_contract=(epoch == 1),
         )
-        val_loss = run_epoch(model, val_loader, criterion, device, check_contract=(epoch == 1))
+        val_loss = run_epoch(model, val_loader, val_criterion, device, check_contract=(epoch == 1))
 
         # Salviamo il modello solo se la validazione migliora (early stopping + miglior epoca).
         if val_loss < best_val:

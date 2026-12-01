@@ -80,9 +80,13 @@ class TestOptimizerAndScheduler(unittest.TestCase):
 
     def test_resolve_device(self) -> None:
         self.assertEqual(resolve_device("cpu"), torch.device("cpu"))
-        self.assertIn(resolve_device("auto").type, ("cpu", "cuda"))
+        self.assertIn(resolve_device("auto").type, ("cpu", "cuda", "mps"))
         with self.assertRaises(ValueError):
             resolve_device("tpu")
+        mps = getattr(torch.backends, "mps", None)
+        if not (mps is not None and mps.is_available()):
+            with self.assertRaises(RuntimeError):
+                resolve_device("mps")
 
 
 class TestRunEpoch(unittest.TestCase):
@@ -255,10 +259,14 @@ class TestTrain(unittest.TestCase):
     def test_optional_coupling_weight_runs_end_to_end(self) -> None:
         cfg_pure = _cfg(epochs=2, coupling_weight=0.0)
         cfg_coupled = _cfg(epochs=2, coupling_weight=0.1)
-        r_pure = train(cfg_pure, *_loaders(cfg_pure), save=False, verbose=False)
-        r_coupled = train(cfg_coupled, *_loaders(cfg_coupled), save=False, verbose=False)
+        train_loader, val_loader = _loaders(cfg_coupled)
+        r_pure = train(cfg_pure, train_loader, val_loader, save=False, verbose=False)
+        r_coupled = train(cfg_coupled, train_loader, val_loader, save=False, verbose=False)
         self.assertTrue(torch.isfinite(torch.tensor(r_coupled.best_val_loss)))
         self.assertNotAlmostEqual(r_pure.history[-1]["train_loss"], r_coupled.history[-1]["train_loss"])
+        # Verifica che val_loss misuri sempre la sola Pinball Loss pura (senza penalità di coupling).
+        pure_val = run_epoch(r_coupled.model, val_loader, PinballLoss(coupling_weight=0.0), torch.device("cpu"))
+        self.assertAlmostEqual(r_coupled.best_val_loss, pure_val, places=5)
 
 
 class TestCommandLine(unittest.TestCase):

@@ -232,6 +232,7 @@ class MonotonicQuantileHead(nn.Module):
         residual: bool = True,
         init_spread: float = 0.5,
         head_hidden_dim: int | None = None,
+        condition_on_last_obs: bool | None = None,
     ) -> None:
         super().__init__()
         if in_features <= 0:
@@ -244,12 +245,17 @@ class MonotonicQuantileHead(nn.Module):
         self.n_targets = n_targets
         self.residual = residual
         self.head_hidden_dim = head_hidden_dim
+        # Skip-connection di last_obs in ingresso alla testa (attiva di default quando residual=True):
+        # permette a raw_low e raw_high di condizionarsi direttamente al livello iniziale V(t0),
+        # catturando l'eteroschedasticità asimmetrica (0.35x -> 2.17x) emersa dalla Domain EDA.
+        self.condition_on_last_obs = residual if condition_on_last_obs is None else bool(condition_on_last_obs)
 
+        head_in_features = in_features + (n_targets if self.condition_on_last_obs else 0)
         inv_spread = _inverse_softplus(init_spread)
 
         if head_hidden_dim is None:
-            # Testa lineare compatta: D -> n_targets * 3 (mediana, scarto basso, scarto alto).
-            self.proj: nn.Linear | None = nn.Linear(in_features, n_targets * N_QUANTILES)
+            # Testa lineare compatta: head_in -> n_targets * 3 (mediana, scarto basso, scarto alto).
+            self.proj: nn.Linear | None = nn.Linear(head_in_features, n_targets * N_QUANTILES)
             self.target_heads: nn.ModuleList | None = None
             nn.init.zeros_(self.proj.weight)
             with torch.no_grad():
@@ -270,7 +276,7 @@ class MonotonicQuantileHead(nn.Module):
                     out_proj.bias[0] = 0.0
                     out_proj.bias[1] = inv_spread
                     out_proj.bias[2] = inv_spread
-                heads.append(nn.Sequential(nn.Linear(in_features, head_hidden_dim), nn.GELU(), out_proj))
+                heads.append(nn.Sequential(nn.Linear(head_in_features, head_hidden_dim), nn.GELU(), out_proj))
             self.target_heads = nn.ModuleList(heads)
 
     def forward(self, x: torch.Tensor, last_obs: torch.Tensor | None = None) -> torch.Tensor:
@@ -279,7 +285,7 @@ class MonotonicQuantileHead(nn.Module):
         Args:
             x: (B, H, D) rappresentazione di ciascuno step futuro.
             last_obs: (B, C) ultima osservazione di [NDVI, GNDVI, EVI], nella stessa
-                scala del target. Obbligatoria se residual=True.
+                scala del target. Obbligatoria se residual=True o condition_on_last_obs=True.
 
         Returns:
             preds: (B, H, C, 3) con quantili ordinati [q0.1, q0.5, q0.9].
@@ -288,22 +294,31 @@ class MonotonicQuantileHead(nn.Module):
             raise ValueError(f"x deve avere shape (B, H, D), trovato {tuple(x.shape)}.")
         B, H, _ = x.shape
 
+        if self.residual or self.condition_on_last_obs:
+            if last_obs is None:
+                raise ValueError("residual=True / condition_on_last_obs=True richiede last_obs (B, C).")
+            if tuple(last_obs.shape) != (B, self.n_targets):
+                raise ValueError(f"last_obs deve avere shape {(B, self.n_targets)}, trovato {tuple(last_obs.shape)}.")
+
+        # Skip-connection di last_obs in ingresso alla testa per calibrare scarti asimmetrici.
+        head_x = x
+        if self.condition_on_last_obs:
+            assert last_obs is not None
+            head_x = torch.cat([x, last_obs.unsqueeze(1).expand(-1, H, -1)], dim=-1)
+
         if self.target_heads is not None:
             # Ogni testa dedicata produce (B, H, 3) -> stack sull'asse indici -> (B, H, C, 3).
-            raw = torch.stack([head(x) for head in self.target_heads], dim=2)
+            raw = torch.stack([head(head_x) for head in self.target_heads], dim=2)
         else:
             assert self.proj is not None
-            # (B, H, D) -> (B, H, C * 3) -> (B, H, C, 3)
-            raw = self.proj(x).view(B, H, self.n_targets, N_QUANTILES)
+            # (B, H, head_in) -> (B, H, C * 3) -> (B, H, C, 3)
+            raw = self.proj(head_x).view(B, H, self.n_targets, N_QUANTILES)
         raw_med, raw_low, raw_high = raw.unbind(dim=-1)  # ciascuno (B, H, C)
 
         # Mediana: valore assoluto oppure variazione rispetto a last_obs.
         q50 = raw_med
         if self.residual:
-            if last_obs is None:
-                raise ValueError("residual=True richiede last_obs (B, C).")
-            if tuple(last_obs.shape) != (B, self.n_targets):
-                raise ValueError(f"last_obs deve avere shape {(B, self.n_targets)}, trovato {tuple(last_obs.shape)}.")
+            assert last_obs is not None
             # (B, C) -> (B, 1, C): la stessa ultima osservazione vale per tutti gli step.
             q50 = q50 + last_obs.unsqueeze(1)
 

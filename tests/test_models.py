@@ -291,8 +291,9 @@ class TestCrossAttentionForecaster(unittest.TestCase):
 
     def test_contract_and_monotonic_quantiles(self) -> None:
         batch = make_dummy_batch(batch_size=8)
-        preds = self._make_transformer()(batch)
-        validate_predictions(preds, batch_size=8, require_monotonic_quantiles=True)
+        for gating in (True, False):
+            preds = self._make_transformer(use_gating=gating)(batch)
+            validate_predictions(preds, batch_size=8, require_monotonic_quantiles=True)
 
     def test_untrained_model_equals_persistence(self) -> None:
         batch = make_dummy_batch(batch_size=4)

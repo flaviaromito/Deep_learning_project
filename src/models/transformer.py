@@ -54,28 +54,32 @@ from src.models.common import (
 
 
 class _GatedInputBlock(nn.Module):
-    """Blocco di ingresso con gating residuo stile TFT (Gated Linear Unit).
+    """Blocco di ingresso giornaliero con gating residuo stile TFT opzionale (`use_gating`).
 
-    Flusso:
+    Flusso con `use_gating=True`:
       h = Dropout(GELU(LayerNorm(Linear(step_feats) + time_emb)))
       a, b = chunk(Linear(h), 2)
       out = LayerNorm(h + Dropout(a * sigmoid(b)))
 
-    La porta `sigmoid(b)` in (0, 1) permette alla rete di attenuare le
-    componenti rumorose (es. meteo futuro su orizzonti lunghi o feature con
-    molti NaN) mantenendo un percorso residuo pulito per i gradienti.
+    Con `use_gating=False` (ablation): mantiene la sola proiezione lineare
+    `h`, permettendo di misurare sui dati se il gating GLU aiuta davvero.
     """
 
-    def __init__(self, in_dim: int, d_model: int, dropout: float) -> None:
+    def __init__(self, in_dim: int, d_model: int, dropout: float, use_gating: bool = True) -> None:
         super().__init__()
+        self.use_gating = bool(use_gating)
         self.in_proj = nn.Linear(in_dim, d_model)
         self.in_norm = nn.LayerNorm(d_model)
         self.act = nn.GELU()
         self.drop = nn.Dropout(dropout)
 
-        # Gated Linear Unit: produce contenuto `a` e porta `b` (passata in sigmoid).
-        self.gate_proj = nn.Linear(d_model, 2 * d_model)
-        self.out_norm = nn.LayerNorm(d_model)
+        # Gated Linear Unit opzionale: contenuto `a` e porta `b` (passata in sigmoid).
+        if self.use_gating:
+            self.gate_proj: nn.Linear | None = nn.Linear(d_model, 2 * d_model)
+            self.out_norm: nn.LayerNorm | None = nn.LayerNorm(d_model)
+        else:
+            self.gate_proj = None
+            self.out_norm = None
 
     def forward(
         self,
@@ -85,8 +89,11 @@ class _GatedInputBlock(nn.Module):
     ) -> torch.Tensor:
         # step_feats: (B, T, 2F + 1), time_emb: (B, T, d_model), padding_mask: (B, T)
         h = self.drop(self.act(self.in_norm(self.in_proj(step_feats) + time_emb)))
-        content, gate = self.gate_proj(h).chunk(2, dim=-1)
-        out = self.out_norm(h + self.drop(content * torch.sigmoid(gate)))
+        if self.gate_proj is not None and self.out_norm is not None:
+            content, gate = self.gate_proj(h).chunk(2, dim=-1)
+            out = self.out_norm(h + self.drop(content * torch.sigmoid(gate)))
+        else:
+            out = h
         # Azzeriamo esplicitamente i timestep di padding per sicurezza.
         return out.masked_fill(padding_mask.unsqueeze(-1), 0.0)
 
@@ -117,6 +124,7 @@ class CrossAttentionForecaster(nn.Module):
         num_decoder_layers: int = 2,
         dim_feedforward: int = 192,
         dropout: float = 0.15,
+        use_gating: bool = True,
         head_hidden_dim: int | None = 32,
         use_trend_features: bool = True,
         target_col_indices: Sequence[int] | None = None,
@@ -150,8 +158,8 @@ class CrossAttentionForecaster(nn.Module):
         self.time_encoding = ContinuousTimeEncoding(d_model)
 
         # Blocchi di ingresso separati per passato (con 3 clear-sky) e futuro (solo meteo/calendario).
-        self.history_in = _GatedInputBlock(in_dim, d_model, dropout)
-        self.future_in = _GatedInputBlock(in_dim, d_model, dropout)
+        self.history_in = _GatedInputBlock(in_dim, d_model, dropout, use_gating=use_gating)
+        self.future_in = _GatedInputBlock(in_dim, d_model, dropout, use_gating=use_gating)
 
         # Encoder Transformer su `history` (Pre-LayerNorm per training stabile senza warmup).
         enc_layer = nn.TransformerEncoderLayer(

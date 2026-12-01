@@ -21,11 +21,14 @@ from src.contract import (
 from src.preprocessing import (
     TRAIN_DOMAIN_FEATURE_MEAN,
     TRAIN_DOMAIN_FEATURE_VAR,
+    TRAIN_WIND_POSITIVE_MEAN,
+    TRAIN_WIND_POSITIVE_VAR,
     ArcsinhScaler,
     AreaInfo,
     apply_wind_zero_mask,
     compute_domain_feature_stats,
     compute_domain_features,
+    compute_positive_wind_stats,
     make_train_val_split,
     split_areas_balanced,
     split_samples_random,
@@ -137,6 +140,21 @@ class TestArcsinhScaler(unittest.TestCase):
         self.assertAlmostEqual(scaler.eps, 1e-5)
         self.assertEqual(scaler.mean.shape, (N_DEFAULT_FEATURES,))
         self.assertEqual(scaler.target_mean.shape, (N_TARGETS,))
+        if cfg.get("preprocessing", {}).get("mask_wind_zeros", False):
+            self.assertAlmostEqual(float(scaler.mean[0]), TRAIN_WIND_POSITIVE_MEAN, places=9)
+            self.assertAlmostEqual(float(scaler.var[0]), TRAIN_WIND_POSITIVE_VAR, places=9)
+
+        # Se mask_wind_zeros è False, restano le statistiche grezze di scaler.json.
+        cfg_raw = copy.deepcopy(cfg)
+        cfg_raw["preprocessing"]["mask_wind_zeros"] = False
+        scaler_raw = ArcsinhScaler.from_config(cfg_raw)
+        self.assertNotAlmostEqual(float(scaler_raw.mean[0]), TRAIN_WIND_POSITIVE_MEAN, places=2)
+
+        train_dir = PROJECT_ROOT / cfg["data"]["root"] / cfg["data"]["splits"]["train"]
+        if train_dir.is_dir():
+            w_mean, w_var = compute_positive_wind_stats(train_dir)
+            self.assertAlmostEqual(w_mean, TRAIN_WIND_POSITIVE_MEAN, places=6)
+            self.assertAlmostEqual(w_var, TRAIN_WIND_POSITIVE_VAR, places=6)
 
     def test_domain_features_roundtrip_and_real_train_stats_zero_leakage(self) -> None:
         scaler = _make_dummy_scaler()
