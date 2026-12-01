@@ -12,11 +12,13 @@ import torch
 
 from src.config import load_config
 from src.contract import N_DEFAULT_FEATURES, make_dummy_batch, validate_predictions
-from src.losses import PinballLoss, build_loss, pinball_loss
+from src.losses import PinballLoss, build_loss, index_coupling_penalty, pinball_loss
 from src.models.common import (
+    TREND_FEATURE_DIM,
     ContinuousTimeEncoding,
     MonotonicQuantileHead,
     build_step_features,
+    extract_clear_sky_trends,
     step_feature_dim,
 )
 
@@ -163,6 +165,25 @@ class TestMonotonicQuantileHead(unittest.TestCase):
         # Anche con i pesi inizializzati a zero il gradiente sui pesi è non nullo.
         self.assertTrue(head.proj.weight.grad.abs().sum() > 0)
 
+    def test_per_target_nonlinear_heads(self) -> None:
+        # 3 piccole teste dedicate (NDVI, GNDVI, EVI): partenza uguale alla persistenza,
+        # quantili monotoni e gradienti attivi su ciascuna delle 3 teste.
+        head = MonotonicQuantileHead(in_features=16, residual=True, init_spread=0.5, head_hidden_dim=12)
+        x = torch.randn(4, 3, 16)
+        last_obs = torch.randn(4, 3)
+
+        preds = head(x, last_obs)
+        validate_predictions(preds, batch_size=4, require_monotonic_quantiles=True)
+        torch.testing.assert_close(preds[..., 1], last_obs.unsqueeze(1).expand(-1, 3, -1))
+
+        loss = pinball_loss(preds, torch.randn(4, 3, 3))
+        loss.backward()
+        for sub_head in head.target_heads:
+            self.assertTrue(sub_head[-1].weight.grad.abs().sum() > 0)
+
+        with self.assertRaises(ValueError):
+            MonotonicQuantileHead(in_features=16, head_hidden_dim=0)
+
 
 class TestStepFeaturesAndTimeEncoding(unittest.TestCase):
     """Input mask-aware e codifica temporale su feature variabili e sequenze lunghe."""
@@ -232,6 +253,122 @@ class TestStepFeaturesAndTimeEncoding(unittest.TestCase):
     def test_time_encoding_rejects_odd_dimension(self) -> None:
         with self.assertRaises(ValueError):
             ContinuousTimeEncoding(d_model=15)
+
+
+class TestCouplingPenalty(unittest.TestCase):
+    """Penalità opzionale di coerenza |ΔNDVI - ΔGNDVI| (spenta di default a 0.0)."""
+
+    def test_hand_computation_and_masking(self) -> None:
+        # last_obs: NDVI=0.5, GNDVI=0.4, EVI=0.3
+        last_obs = torch.tensor([[0.5, 0.4, 0.3]])
+        # Mediane previste (q=0.5, indice 1 sull'ultimo asse):
+        #   step 0: NDVI=0.7 (Δ=+0.2), GNDVI=0.5 (Δ=+0.1) -> |0.2 - 0.1| = 0.1
+        #   step 1: NDVI=0.5 (Δ= 0.0), GNDVI=0.1 (Δ=-0.3) -> |0.0 - (-0.3)| = 0.3
+        #   step 2: NDVI=0.6 (Δ=+0.1), GNDVI=0.5 (Δ=+0.1) -> |0.1 - 0.1| = 0.0
+        preds = torch.zeros(1, 3, 3, 3)
+        preds[0, :, 0, 1] = torch.tensor([0.7, 0.5, 0.6])
+        preds[0, :, 1, 1] = torch.tensor([0.5, 0.1, 0.5])
+
+        # Media sui 3 step: (0.1 + 0.3 + 0.0) / 3
+        torch.testing.assert_close(index_coupling_penalty(preds, last_obs), torch.tensor(0.4 / 3.0))
+
+        # Mascherando GNDVI allo step 1 restano validi step 0 (0.1) e step 2 (0.0) -> media 0.05.
+        mask = torch.zeros(1, 3, 3, dtype=torch.bool)
+        mask[0, 1, 1] = True
+        torch.testing.assert_close(index_coupling_penalty(preds, last_obs, mask), torch.tensor(0.05))
+
+    def test_pinball_with_coupling_off_and_on(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        preds = torch.randn(4, 3, 3, 3, requires_grad=True)
+
+        # Default config: coupling_weight == 0.0 (spenta, non richiede last_obs).
+        cfg = load_config()
+        self.assertEqual(cfg["training"]["coupling_weight"], 0.0)
+        pure = build_loss(cfg)
+        pure_loss = pure(preds, batch["target"], batch["target_mask"])
+        torch.testing.assert_close(pure_loss, pinball_loss(preds, batch["target"], target_mask=batch["target_mask"]))
+
+        # Coupling acceso (0.1): loss = pure + 0.1 * penalty, gradienti finiti.
+        coupled = PinballLoss(coupling_weight=0.1)
+        expected = pure_loss + 0.1 * index_coupling_penalty(preds, batch["last_obs"], batch["target_mask"])
+        loss = coupled(preds, batch["target"], batch["target_mask"], last_obs=batch["last_obs"])
+        torch.testing.assert_close(loss, expected)
+        loss.backward()
+        self.assertTrue(torch.isfinite(preds.grad).all())
+
+        # Coupling > 0 senza last_obs -> errore esplicito.
+        with self.assertRaises(ValueError):
+            coupled(preds.detach(), batch["target"], batch["target_mask"])
+
+
+class TestClearSkyTrends(unittest.TestCase):
+    """Estrazione vettorizzata di ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky."""
+
+    def test_hand_computation_and_padding_invariance(self) -> None:
+        # 1 campione, 16 giorni validi (0..15) + 4 di padding (16..19), 3 colonne target.
+        # Passaggi clear-sky ai giorni 0, 10, 15 (dt_recent = 5, dt_total = 15):
+        #   giorno  0: [0.2, 0.1, 0.0]
+        #   giorno 10: [0.5, 0.4, 0.2]
+        #   giorno 15: [0.6, 0.5, 0.3]
+        history = torch.zeros(1, 20, 3)
+        h_mask = torch.ones(1, 20, 3, dtype=torch.bool)
+        h_pad = torch.zeros(1, 20, dtype=torch.bool)
+        h_pad[0, 16:] = True
+        history[0, 16:] = 99.0  # rumore sul padding: deve essere ignorato
+
+        history[0, 0] = torch.tensor([0.2, 0.1, 0.0])
+        history[0, 10] = torch.tensor([0.5, 0.4, 0.2])
+        history[0, 15] = torch.tensor([0.6, 0.5, 0.3])
+        h_mask[0, [0, 10, 15], :] = False
+
+        batch = {"history": history, "history_mask": h_mask, "history_padding_mask": h_pad}
+        trends = extract_clear_sky_trends(batch, delta_t_scale=30.0)
+        self.assertEqual(tuple(trends.shape), (1, TREND_FEATURE_DIM))
+
+        # d_recent = I_3 - I_2 = [0.1, 0.1, 0.1]
+        torch.testing.assert_close(trends[0, 0:3], torch.tensor([0.1, 0.1, 0.1]))
+        # rate_recent = 0.1 / 5 * 30 = 0.6
+        torch.testing.assert_close(trends[0, 3:6], torch.tensor([0.6, 0.6, 0.6]))
+        # d_total = I_3 - I_1 = [0.4, 0.4, 0.3]
+        torch.testing.assert_close(trends[0, 6:9], torch.tensor([0.4, 0.4, 0.3]))
+        # rate_total = [0.4, 0.4, 0.3] / 15 * 30 = [0.8, 0.8, 0.6]
+        torch.testing.assert_close(trends[0, 9:12], torch.tensor([0.8, 0.8, 0.6]))
+        # dt_recent_norm = 5/30, dt_total_norm = 15/30
+        torch.testing.assert_close(trends[0, 12:15], torch.full((3,), 5.0 / 30.0))
+        torch.testing.assert_close(trends[0, 15:18], torch.full((3,), 15.0 / 30.0))
+        # has_recent = 1, has_total = 1
+        torch.testing.assert_close(trends[0, 18:24], torch.ones(6))
+
+    def test_single_observation_sets_unavailable_flags_without_nan(self) -> None:
+        history = torch.zeros(2, 10, 3)
+        h_mask = torch.ones(2, 10, 3, dtype=torch.bool)
+        h_pad = torch.zeros(2, 10, dtype=torch.bool)
+        # Campione 0: una sola osservazione; Campione 1: zero osservazioni.
+        history[0, 9] = torch.tensor([0.5, 0.4, 0.3])
+        h_mask[0, 9] = False
+
+        trends = extract_clear_sky_trends({"history": history, "history_mask": h_mask, "history_padding_mask": h_pad})
+        self.assertTrue(torch.isfinite(trends).all())
+        self.assertTrue(torch.all(trends == 0.0))
+
+    def test_explicit_target_col_indices_with_31_features(self) -> None:
+        # Simula F = 31 (21 feature base + 10 domain_features appese in fondo):
+        # le colonne 18..20 contengono i veri indici [NDVI, GNDVI, EVI], mentre
+        # le ultime 3 colonne (28..30, gli slope) contengono valori diversi (77.0).
+        history = torch.full((1, 16, 31), 77.0)
+        h_mask = torch.ones((1, 16, 31), dtype=torch.bool)
+        h_pad = torch.zeros((1, 16), dtype=torch.bool)
+
+        history[0, 0, 18:21] = torch.tensor([0.2, 0.1, 0.0])
+        history[0, 10, 18:21] = torch.tensor([0.5, 0.4, 0.2])
+        history[0, 15, 18:21] = torch.tensor([0.6, 0.5, 0.3])
+        h_mask[0, [0, 10, 15], 18:21] = False
+        h_mask[0, :, 28:31] = False  # anche le ultime 3 colonne sono "osservate" ma sono slope!
+
+        batch = {"history": history, "history_mask": h_mask, "history_padding_mask": h_pad}
+        trends = extract_clear_sky_trends(batch, delta_t_scale=30.0, target_col_indices=(18, 19, 20))
+        torch.testing.assert_close(trends[0, 0:3], torch.tensor([0.1, 0.1, 0.1]))
+        torch.testing.assert_close(trends[0, 6:9], torch.tensor([0.4, 0.4, 0.3]))
 
 
 if __name__ == "__main__":

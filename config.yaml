@@ -68,7 +68,7 @@ task:
 # Modello (da completare quando scegliamo l'architettura)
 # -----------------------------------------------------------------------------
 model:
-  name: residual_mlp          # modello da usare: persistence | residual_mlp
+  name: residual_mlp          # modello da usare: persistence | residual_mlp | gru_encdec | transformer
   # Parametri di ciascun modello: viene letto solo il blocco del modello scelto in `name`.
   params:
     persistence: {}           # nessun parametro (ripete l'ultima osservazione)
@@ -77,6 +77,25 @@ model:
       num_layers: 2           # strati nascosti (Linear -> LayerNorm -> GELU -> Dropout)
       dropout: 0.1
       time_dim: 16            # dimensione della codifica sinusoidale dell'orizzonte (pari)
+      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
+      residual: true          # true: prevede la variazione rispetto a last_obs
+    gru_encdec:
+      hidden_dim: 96          # stato nascosto della GRU e della codifica temporale (pari)
+      num_layers: 2           # strati ricorrenti in Encoder e Decoder
+      dropout: 0.15
+      bidirectional_encoder: true  # BiGRU su history (tutta nota a t0); Decoder sempre causale
+      head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
+      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
+      residual: true          # true: prevede la variazione rispetto a last_obs
+    transformer:
+      d_model: 64             # dimensione dei token del Transformer (pari e divisibile per nhead)
+      nhead: 4                # teste di attenzione
+      num_encoder_layers: 2   # strati dell'Encoder su history
+      num_decoder_layers: 2   # strati del Decoder causale con cross-attention su future
+      dim_feedforward: 192    # dimensione interna del blocco FFN
+      dropout: 0.15
+      head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
+      use_trend_features: true  # estrae ΔI e velocità ΔI/Δt dai 3 passaggi clear-sky storici
       residual: true          # true: prevede la variazione rispetto a last_obs
 
 # -----------------------------------------------------------------------------
@@ -94,6 +113,7 @@ training:
   gradient_clip: 1.0          # norma massima del gradiente; null per disattivare
   early_stopping_patience: 10 # epoche senza miglioramento in validazione; null per disattivare
   loss: pinball               # pinball (Pinball Loss sui quantili di task.quantiles)
+  coupling_weight: 0.0        # penalità opzionale |ΔNDVI - ΔGNDVI| (0.0 = spenta, Pinball pura)
   device: auto                # auto | cpu | cuda
 
 # -----------------------------------------------------------------------------

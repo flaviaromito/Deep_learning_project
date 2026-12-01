@@ -20,13 +20,16 @@ tre problemi. Li risolviamo qui una volta sola:
    prevedendo la variazione rispetto all'ultima osservazione (`last_obs`).
 
 In più `gather_time_steps` estrae da una sequenza giornaliera i passi indicati
-da `future_target_positions` (i giorni dei 3 target): serve a qualsiasi modello
-che produce una rappresentazione per ogni giorno di `future`.
+da `future_target_positions` (i giorni dei 3 target), e `extract_clear_sky_trends`
+calcola esplicitamente le variazioni (ΔI) e le velocità di crescita/decadimento
+(ΔI / Δt) dai 3 passaggi clear-sky storici di NDVI, GNDVI ed EVI.
 """
 
 from __future__ import annotations
 
 import math
+
+from typing import Any, Mapping, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -38,6 +41,12 @@ from src.contract import N_QUANTILES, N_TARGETS
 # gli orizzonti tipici dei target (5-20 giorni) diventano valori tra 0.17 e 0.67,
 # e anche i casi estremi di ood-s (circa 126 giorni) restano dell'ordine di 4.
 DEFAULT_DELTA_T_SCALE: float = 30.0
+
+# Numero di feature estratte da `extract_clear_sky_trends`:
+# per ciascuno dei 3 indici (NDVI, GNDVI, EVI) calcoliamo 8 grandezze:
+#   dI_recent, rate_recent, dI_total, rate_total,
+#   dt_recent_norm, dt_total_norm, has_recent, has_total  -> 8 * 3 = 24.
+TREND_FEATURE_DIM: int = 8 * N_TARGETS
 
 
 # =============================================================================
@@ -222,26 +231,47 @@ class MonotonicQuantileHead(nn.Module):
         n_targets: int = N_TARGETS,
         residual: bool = True,
         init_spread: float = 0.5,
+        head_hidden_dim: int | None = None,
     ) -> None:
         super().__init__()
         if in_features <= 0:
             raise ValueError("in_features deve essere positivo.")
         if init_spread <= 0:
             raise ValueError("init_spread deve essere positivo.")
+        if head_hidden_dim is not None and head_hidden_dim <= 0:
+            raise ValueError("head_hidden_dim deve essere positivo oppure None.")
 
         self.n_targets = n_targets
         self.residual = residual
+        self.head_hidden_dim = head_hidden_dim
 
-        # Un solo layer lineare: D -> n_targets * 3 (mediana, scarto basso, scarto alto).
-        self.proj = nn.Linear(in_features, n_targets * N_QUANTILES)
+        inv_spread = _inverse_softplus(init_spread)
 
-        # Inizializzazione descritta nella docstring della classe.
-        nn.init.zeros_(self.proj.weight)
-        with torch.no_grad():
-            bias = self.proj.bias.view(n_targets, N_QUANTILES)
-            bias[:, 0] = 0.0                                # raw_med
-            bias[:, 1] = _inverse_softplus(init_spread)     # raw_low  -> softplus = init_spread
-            bias[:, 2] = _inverse_softplus(init_spread)     # raw_high -> softplus = init_spread
+        if head_hidden_dim is None:
+            # Testa lineare compatta: D -> n_targets * 3 (mediana, scarto basso, scarto alto).
+            self.proj: nn.Linear | None = nn.Linear(in_features, n_targets * N_QUANTILES)
+            self.target_heads: nn.ModuleList | None = None
+            nn.init.zeros_(self.proj.weight)
+            with torch.no_grad():
+                bias = self.proj.bias.view(n_targets, N_QUANTILES)
+                bias[:, 0] = 0.0         # raw_med
+                bias[:, 1] = inv_spread  # raw_low  -> softplus = init_spread
+                bias[:, 2] = inv_spread  # raw_high -> softplus = init_spread
+        else:
+            # 3 piccole teste non lineari dedicate (una per NDVI, una per GNDVI, una per EVI):
+            # lo stato ambientale dell'encoder/decoder resta condiviso, ma ciascun indice
+            # può specializzare la propria risposta fisica (saturazione NDVI, clorofilla GNDVI, EVI).
+            self.proj = None
+            heads = []
+            for _ in range(n_targets):
+                out_proj = nn.Linear(head_hidden_dim, N_QUANTILES)
+                nn.init.zeros_(out_proj.weight)
+                with torch.no_grad():
+                    out_proj.bias[0] = 0.0
+                    out_proj.bias[1] = inv_spread
+                    out_proj.bias[2] = inv_spread
+                heads.append(nn.Sequential(nn.Linear(in_features, head_hidden_dim), nn.GELU(), out_proj))
+            self.target_heads = nn.ModuleList(heads)
 
     def forward(self, x: torch.Tensor, last_obs: torch.Tensor | None = None) -> torch.Tensor:
         """Calcola i quantili.
@@ -258,8 +288,13 @@ class MonotonicQuantileHead(nn.Module):
             raise ValueError(f"x deve avere shape (B, H, D), trovato {tuple(x.shape)}.")
         B, H, _ = x.shape
 
-        # (B, H, D) -> (B, H, C * 3) -> (B, H, C, 3)
-        raw = self.proj(x).view(B, H, self.n_targets, N_QUANTILES)
+        if self.target_heads is not None:
+            # Ogni testa dedicata produce (B, H, 3) -> stack sull'asse indici -> (B, H, C, 3).
+            raw = torch.stack([head(x) for head in self.target_heads], dim=2)
+        else:
+            assert self.proj is not None
+            # (B, H, D) -> (B, H, C * 3) -> (B, H, C, 3)
+            raw = self.proj(x).view(B, H, self.n_targets, N_QUANTILES)
         raw_med, raw_low, raw_high = raw.unbind(dim=-1)  # ciascuno (B, H, C)
 
         # Mediana: valore assoluto oppure variazione rispetto a last_obs.
@@ -306,3 +341,117 @@ def gather_time_steps(x: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
     # positions (B, K) -> (B, K, D): stesso indice temporale per tutti i D canali.
     index = positions.unsqueeze(-1).expand(-1, -1, x.shape[-1])
     return x.gather(dim=1, index=index)
+
+
+# =============================================================================
+# 5. Estrazione dei trend fisici dai 3 passaggi clear-sky storici
+# =============================================================================
+
+
+def extract_clear_sky_trends(
+    batch: Mapping[str, Any],
+    delta_t_scale: float = DEFAULT_DELTA_T_SCALE,
+    target_col_indices: Sequence[int] | None = None,
+) -> torch.Tensor:
+    """Estrae variazioni (ΔI) e velocità di crescita (ΔI / Δt) dai 3 punti clear-sky in history.
+
+    Motivazione fisica:
+    In `history` gli indici [NDVI, GNDVI, EVI] sono osservati solo nei 3 passaggi
+    clear-sky (1°, 2°, 3° al giorno t0), separati da molti giorni di NaN.
+    Sapere solo il livello di oggi (`last_obs`) non dice se la coltura sta
+    crescendo velocemente o è in senescenza: una variazione di +0.06 in 3 giorni
+    ha un significato dinamico ben diverso dalla stessa variazione in 25 giorni.
+
+    Per ogni campione e ciascuno dei 3 indici calcola:
+      - `dI_recent`      = I_3 - I_2                     (variazione recente)
+      - `rate_recent`    = (I_3 - I_2) / dt_32 * scale   (velocità recente, scalata su 30 gg)
+      - `dI_total`       = I_3 - I_1                     (variazione su tutta la finestra)
+      - `rate_total`     = (I_3 - I_1) / dt_31 * scale   (velocità media, scalata su 30 gg)
+      - `dt_recent_norm` = dt_32 / scale                 (giorni tra 2° e 3° passaggio)
+      - `dt_total_norm`  = dt_31 / scale                 (giorni tra 1° e 3° passaggio)
+      - `has_recent`, `has_total`                        (flag binari di disponibilità: 1 se valido, 0 se mancano <2 punti)
+
+    Args:
+        batch: dizionario del batch conforme al contratto.
+        delta_t_scale: divisore in giorni (default 30.0).
+        target_col_indices: indici 0-based delle 3 colonne `[NDVI, GNDVI, EVI]`
+            in `batch["history"]` (es. `(18, 19, 20)` anche quando le 10
+            `domain_features` sono appese in fondo portando `F = 31`).
+            Se `None`, usa le ultime 3 colonne `(-3, -2, -1)`.
+
+    Proprietà garantite:
+    - 100% causale (usa solo `history`, mai `future` né `target`);
+    - 100% invariante al padding (considera solo passi validi dove `~mask & ~padding_mask`);
+    - nessuna interpolazione e nessuna divisione per zero (nessun NaN).
+
+    Returns:
+        Tensore (B, TREND_FEATURE_DIM = 24), float32, sullo stesso device di `history`.
+    """
+    history = batch["history"]                  # (B, T_h, F)
+    h_mask = batch["history_mask"]              # (B, T_h, F), True = mancante/pad
+    h_pad = batch["history_padding_mask"]       # (B, T_h), True = pad
+    B, T_h, F = history.shape
+    device, dtype = history.device, history.dtype
+
+    if target_col_indices is None:
+        if F < N_TARGETS:
+            return torch.zeros((B, TREND_FEATURE_DIM), device=device, dtype=dtype)
+        cols = [F - N_TARGETS + i for i in range(N_TARGETS)]
+    else:
+        cols = [int(i) for i in target_col_indices]
+        if len(cols) != N_TARGETS or any(c < 0 or c >= F for c in cols):
+            # Salvaguardia per batch sintetici o ablation che rimuovono colonne target storiche.
+            return torch.zeros((B, TREND_FEATURE_DIM), device=device, dtype=dtype)
+
+    # Estrae esattamente le 3 colonne [NDVI, GNDVI, EVI] clear-sky (es. 18, 19, 20 anche con F=31).
+    vals = history[:, :, cols]                                          # (B, T_h, 3)
+    obs = (~h_mask[:, :, cols]) & (~h_pad.unsqueeze(-1))                # (B, T_h, 3) True = osservato valido
+
+    t_idx = torch.arange(T_h, device=device).view(1, T_h, 1)            # (1, T_h, 1)
+
+    # Indice temporale dell'ultimo passaggio (I_3, normalmente t0 = L_h - 1).
+    has_obs3 = obs.any(dim=1)                                           # (B, 3)
+    idx3 = torch.where(obs, t_idx, torch.full_like(t_idx, -1)).argmax(dim=1)  # (B, 3)
+
+    # Indice temporale del primo passaggio (I_1, normalmente 0).
+    idx1 = torch.where(obs, t_idx, torch.full_like(t_idx, T_h)).argmin(dim=1)  # (B, 3)
+
+    # Indice temporale del penultimo passaggio (I_2, il più recente strettamente prima di idx3).
+    obs_before3 = obs & (t_idx < idx3.unsqueeze(1))                     # (B, T_h, 3)
+    has_recent = obs_before3.any(dim=1)                                 # (B, 3)
+    idx2 = torch.where(obs_before3, t_idx, torch.full_like(t_idx, -1)).argmax(dim=1)  # (B, 3)
+
+    # Il trend totale (I_3 - I_1) è valido se esistono almeno due passaggi distinti.
+    has_total = has_obs3 & (idx1 < idx3)                                # (B, 3)
+
+    # Lettura vettorizzata dei valori I_1, I_2, I_3 tramite gather lungo l'asse tempo (dim=1).
+    i1 = vals.gather(dim=1, index=idx1.unsqueeze(1)).squeeze(1)         # (B, 3)
+    i2 = vals.gather(dim=1, index=idx2.unsqueeze(1)).squeeze(1)         # (B, 3)
+    i3 = vals.gather(dim=1, index=idx3.unsqueeze(1)).squeeze(1)         # (B, 3)
+
+    # Intervalli reali in giorni tra i passaggi (la sequenza history è giornaliera e contigua).
+    dt_recent = (idx3 - idx2).to(dtype).clamp(min=1.0)                  # (B, 3)
+    dt_total = (idx3 - idx1).to(dtype).clamp(min=1.0)                   # (B, 3)
+
+    zeros = torch.zeros_like(i3)
+    d_recent = torch.where(has_recent, i3 - i2, zeros)
+    rate_recent = torch.where(has_recent, (i3 - i2) / dt_recent * delta_t_scale, zeros)
+    d_total = torch.where(has_total, i3 - i1, zeros)
+    rate_total = torch.where(has_total, (i3 - i1) / dt_total * delta_t_scale, zeros)
+
+    dt_recent_norm = torch.where(has_recent, dt_recent / delta_t_scale, zeros)
+    dt_total_norm = torch.where(has_total, dt_total / delta_t_scale, zeros)
+
+    return torch.cat(
+        [
+            d_recent,
+            rate_recent,
+            d_total,
+            rate_total,
+            dt_recent_norm,
+            dt_total_norm,
+            has_recent.to(dtype),
+            has_total.to(dtype),
+        ],
+        dim=-1,
+    )  # (B, 24)

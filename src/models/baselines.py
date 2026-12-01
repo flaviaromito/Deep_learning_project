@@ -19,7 +19,7 @@ Entrambi rispettano il contratto dei modelli (docs/batch_contract.md):
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import torch
 from torch import nn
@@ -27,9 +27,11 @@ from torch import nn
 from src.contract import N_FUTURE, N_QUANTILES
 from src.models.common import (
     DEFAULT_DELTA_T_SCALE,
+    TREND_FEATURE_DIM,
     ContinuousTimeEncoding,
     MonotonicQuantileHead,
     build_step_features,
+    extract_clear_sky_trends,
     gather_time_steps,
     step_feature_dim,
 )
@@ -165,6 +167,8 @@ class ResidualMLPBaseline(nn.Module):
         num_layers: int = 2,
         dropout: float = 0.1,
         time_dim: int = 16,
+        use_trend_features: bool = True,
+        target_col_indices: Sequence[int] | None = None,
         residual: bool = True,
         init_spread: float = 0.5,
         delta_t_scale: float = DEFAULT_DELTA_T_SCALE,
@@ -178,13 +182,16 @@ class ResidualMLPBaseline(nn.Module):
             raise ValueError("dropout deve essere in [0, 1).")
 
         self.num_features = num_features
+        self.use_trend_features = bool(use_trend_features)
+        self.target_col_indices = tuple(target_col_indices) if target_col_indices is not None else None
         self.delta_t_scale = delta_t_scale
 
         # Codifica sinusoidale dell'orizzonte di ciascun target (blocco 5).
         self.time_encoding = ContinuousTimeEncoding(time_dim)
 
-        # Dimensione del vettore per step: 4 blocchi da (2F + 1) + codifica temporale.
-        in_dim = 4 * step_feature_dim(num_features) + time_dim
+        # Dimensione del vettore per step: 4 blocchi da (2F + 1) + codifica temporale (+ trend storici).
+        trend_dim = TREND_FEATURE_DIM if self.use_trend_features else 0
+        in_dim = 4 * step_feature_dim(num_features) + time_dim + trend_dim
 
         # MLP: num_layers blocchi Linear -> LayerNorm -> GELU -> Dropout.
         layers: list[nn.Module] = []
@@ -223,12 +230,17 @@ class ResidualMLPBaseline(nn.Module):
         past = torch.cat([history_summary, t0_features], dim=-1)          # (B, 2(2F + 1))
         past = past.unsqueeze(1).expand(-1, N_FUTURE, -1)                  # (B, 3, 2(2F + 1))
 
-        # --- Blocchi 3-5: specifici di ciascuno step.
+        # --- Blocchi 3-5: specifici di ciascuno step (+ eventuali trend storici ΔI, ΔI/Δt).
         future_windows = _summarize_future_windows(f_feats, F, positions, self.delta_t_scale)  # (B, 3, 2F + 1)
         target_days = gather_time_steps(f_feats, positions)                                    # (B, 3, 2F + 1)
         horizon = self.time_encoding(batch["target_delta_t"])                                  # (B, 3, time_dim)
 
-        x = torch.cat([past, future_windows, target_days, horizon], dim=-1)  # (B, 3, in_dim)
+        parts = [past, future_windows, target_days, horizon]
+        if self.use_trend_features:
+            trends = extract_clear_sky_trends(batch, self.delta_t_scale, self.target_col_indices)  # (B, 24)
+            parts.append(trends.unsqueeze(1).expand(-1, N_FUTURE, -1))    # (B, 3, 24)
+
+        x = torch.cat(parts, dim=-1)  # (B, 3, in_dim)
 
         # --- MLP (stessi pesi per i 3 step) e testa dei quantili.
         return self.head(self.mlp(x), batch["last_obs"])  # (B, 3, 3, 3)

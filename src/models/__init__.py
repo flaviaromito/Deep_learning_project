@@ -16,13 +16,17 @@ from typing import Any, Mapping
 
 from torch import nn
 
-from src.contract import DOMAIN_FEATURE_NAMES, FEATURE_NAMES
+from src.contract import DOMAIN_FEATURE_NAMES, FEATURE_NAMES, TARGET_HISTORY_FEATURES
 from src.models.baselines import PersistenceModel, ResidualMLPBaseline
+from src.models.rnn import EncoderDecoderGRU
+from src.models.transformer import CrossAttentionForecaster
 
 # Nome usato in config.yaml (model.name) -> classe del modello.
 MODEL_REGISTRY: dict[str, type[nn.Module]] = {
     "persistence": PersistenceModel,
     "residual_mlp": ResidualMLPBaseline,
+    "gru_encdec": EncoderDecoderGRU,
+    "transformer": CrossAttentionForecaster,
 }
 
 
@@ -51,6 +55,21 @@ def infer_num_features(cfg: Mapping[str, Any]) -> int:
     return total
 
 
+def infer_target_history_indices(cfg: Mapping[str, Any]) -> tuple[int, ...]:
+    """Indici 0-based delle 3 colonne `[NDVI, GNDVI, EVI]` in `batch['history']`.
+
+    Quando `preprocessing.domain_features` è attivo (F = 31), le 10 feature di
+    dominio sono appese in fondo, quindi i 3 indici restano alle posizioni
+    `(18, 19, 20)` (oppure traslati se `drop_features` rimuove feature precedenti).
+    Restituisce `()` se una delle 3 colonne storiche è stata rimossa in ablation.
+    """
+    prep = cfg.get("preprocessing") or {}
+    dropped = set(prep.get("drop_features") or [])
+    kept_base = [name for name in FEATURE_NAMES if name not in dropped]
+    indices = tuple(kept_base.index(name) for name in TARGET_HISTORY_FEATURES if name in kept_base)
+    return indices if len(indices) == len(TARGET_HISTORY_FEATURES) else ()
+
+
 def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.Module:
     """Crea il modello indicato in config.yaml.
 
@@ -75,6 +94,8 @@ def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.M
         num_features = infer_num_features(cfg)
 
     params = dict((model_cfg.get("params") or {}).get(name) or {})
+    if name != "persistence" and "target_col_indices" not in params:
+        params["target_col_indices"] = infer_target_history_indices(cfg)
     try:
         return MODEL_REGISTRY[name](num_features=num_features, **params)
     except TypeError as exc:
@@ -82,4 +103,13 @@ def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.M
         raise ValueError(f"Parametri non validi per il modello {name!r}: {exc}") from exc
 
 
-__all__ = ["MODEL_REGISTRY", "PersistenceModel", "ResidualMLPBaseline", "build_model", "infer_num_features"]
+__all__ = [
+    "CrossAttentionForecaster",
+    "EncoderDecoderGRU",
+    "MODEL_REGISTRY",
+    "PersistenceModel",
+    "ResidualMLPBaseline",
+    "build_model",
+    "infer_num_features",
+    "infer_target_history_indices",
+]

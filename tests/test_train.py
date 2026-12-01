@@ -252,6 +252,14 @@ class TestTrain(unittest.TestCase):
         train(cfg, *_loaders(cfg), save=False, verbose=False)
         self.assertEqual(cfg, snapshot)
 
+    def test_optional_coupling_weight_runs_end_to_end(self) -> None:
+        cfg_pure = _cfg(epochs=2, coupling_weight=0.0)
+        cfg_coupled = _cfg(epochs=2, coupling_weight=0.1)
+        r_pure = train(cfg_pure, *_loaders(cfg_pure), save=False, verbose=False)
+        r_coupled = train(cfg_coupled, *_loaders(cfg_coupled), save=False, verbose=False)
+        self.assertTrue(torch.isfinite(torch.tensor(r_coupled.best_val_loss)))
+        self.assertNotAlmostEqual(r_pure.history[-1]["train_loss"], r_coupled.history[-1]["train_loss"])
+
 
 class TestCommandLine(unittest.TestCase):
     def test_train_dummy_runs_and_writes_outputs(self) -> None:

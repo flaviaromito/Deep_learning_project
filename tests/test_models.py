@@ -14,8 +14,25 @@ import torch
 from src.config import load_config
 from src.contract import N_DEFAULT_FEATURES, make_dummy_batch, validate_predictions
 from src.losses import PinballLoss
-from src.models import MODEL_REGISTRY, PersistenceModel, ResidualMLPBaseline, build_model, infer_num_features
+from src.models import (
+    MODEL_REGISTRY,
+    CrossAttentionForecaster,
+    EncoderDecoderGRU,
+    PersistenceModel,
+    ResidualMLPBaseline,
+    build_model,
+    infer_num_features,
+)
 from src.models.common import gather_time_steps
+
+
+def _randomize_head(head) -> None:
+    """Inizializza casualmente i pesi finali della testa (che partono a zero = persistenza)."""
+    if head.proj is not None:
+        torch.nn.init.normal_(head.proj.weight, std=0.1)
+    else:
+        for sub_head in head.target_heads:
+            torch.nn.init.normal_(sub_head[-1].weight, std=0.1)
 
 
 def _make_mlp(num_features: int = N_DEFAULT_FEATURES, **kwargs) -> ResidualMLPBaseline:
@@ -27,7 +44,7 @@ def _make_mlp(num_features: int = N_DEFAULT_FEATURES, **kwargs) -> ResidualMLPBa
     """
     torch.manual_seed(0)
     model = ResidualMLPBaseline(num_features=num_features, **kwargs)
-    torch.nn.init.normal_(model.head.proj.weight, std=0.1)
+    _randomize_head(model.head)
     return model.eval()
 
 
@@ -130,6 +147,265 @@ class TestResidualMLPBaseline(unittest.TestCase):
             loss.backward()
             optimizer.step()
         self.assertLess(loss.item(), 0.5 * initial)
+
+
+class TestEncoderDecoderGRU(unittest.TestCase):
+    """Test per il Modello A (Encoder BiGRU su history + Decoder GRU causale su future)."""
+
+    @staticmethod
+    def _make_gru(num_features: int = N_DEFAULT_FEATURES, **kwargs) -> EncoderDecoderGRU:
+        # Pesi casuali sulla testa (che di default parte a zero = persistenza) per
+        # verificare da quali input dipendono davvero le predizioni.
+        torch.manual_seed(0)
+        params = {"hidden_dim": 32, "num_layers": 2, "dropout": 0.0, **kwargs}
+        model = EncoderDecoderGRU(num_features=num_features, **params)
+        _randomize_head(model.head)
+        return model.eval()
+
+    def test_contract_and_monotonic_quantiles(self) -> None:
+        batch = make_dummy_batch(batch_size=8)
+        for bidir in (True, False):
+            preds = self._make_gru(bidirectional_encoder=bidir)(batch)
+            validate_predictions(preds, batch_size=8, require_monotonic_quantiles=True)
+
+    def test_untrained_model_equals_persistence(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        model = EncoderDecoderGRU(num_features=N_DEFAULT_FEATURES, hidden_dim=32).eval()
+        torch.testing.assert_close(model(batch)[..., 1], PersistenceModel()(batch)[..., 1])
+
+    def test_default_and_ablated_feature_counts(self) -> None:
+        for num_features in (N_DEFAULT_FEATURES, N_DEFAULT_FEATURES - 1):
+            batch = make_dummy_batch(batch_size=4, num_features=num_features)
+            preds = self._make_gru(num_features=num_features)(batch)
+            validate_predictions(preds, batch_size=4, require_monotonic_quantiles=True)
+
+        with self.assertRaises(ValueError):
+            self._make_gru(num_features=N_DEFAULT_FEATURES)(make_dummy_batch(num_features=N_DEFAULT_FEATURES - 1))
+
+    def test_long_sequences_160_days(self) -> None:
+        batch = make_dummy_batch(
+            batch_size=3, min_hist_len=150, max_hist_len=160, min_fut_len=150, max_fut_len=160
+        )
+        validate_predictions(self._make_gru()(batch), batch_size=3, require_monotonic_quantiles=True)
+
+    def test_metadata_and_targets_do_not_affect_predictions(self) -> None:
+        batch = make_dummy_batch(batch_size=6)
+        model = self._make_gru()
+        reference = model(batch)
+
+        altered = dict(batch)
+        altered["area"] = ["ALTRA_AREA"] * 6
+        altered["climate"] = ["unknown"] * 6
+        altered["sample_idx"] = batch["sample_idx"] + 1000
+        altered["target"] = torch.randn_like(batch["target"]) * 10.0
+        altered["target_raw"] = torch.rand_like(batch["target_raw"])
+        torch.testing.assert_close(model(altered), reference)
+
+    def test_decoder_is_strictly_causal(self) -> None:
+        # Modificando il meteo futuro DOPO il 1° target, la predizione dello step 1
+        # non deve cambiare di una virgola, mentre quella dello step 3 deve cambiare.
+        batch = make_dummy_batch(batch_size=8, seed=7)
+        model = self._make_gru()
+        reference = model(batch)
+
+        first_target = batch["future_target_positions"][:, 0]
+        days = torch.arange(batch["future"].shape[1]).unsqueeze(0)
+        after_first = (days > first_target.unsqueeze(1)).unsqueeze(-1)
+        change = after_first & ~batch["future_mask"]
+
+        altered = dict(batch)
+        altered["future"] = torch.where(change, batch["future"] + 5.0, batch["future"])
+        preds = model(altered)
+
+        torch.testing.assert_close(preds[:, 0], reference[:, 0])
+        self.assertFalse(torch.allclose(preds[:, 2], reference[:, 2]))
+
+    def test_padding_does_not_affect_predictions(self) -> None:
+        # Aggiungendo 10 giorni extra di padding a destra (sia su history che su future),
+        # pack_padded_sequence deve produrre esattamente le stesse predizioni.
+        batch = make_dummy_batch(batch_size=4, seed=4)
+        model = self._make_gru()
+        reference = model(batch)
+
+        B, _, F = batch["history"].shape
+        extra = 10
+        padded = dict(batch)
+        padded["history"] = torch.cat([batch["history"], torch.full((B, extra, F), 99.0)], dim=1)
+        padded["history_mask"] = torch.cat([batch["history_mask"], torch.ones((B, extra, F), dtype=torch.bool)], dim=1)
+        padded["history_padding_mask"] = torch.cat([batch["history_padding_mask"], torch.ones((B, extra), dtype=torch.bool)], dim=1)
+        padded["history_delta_t"] = torch.cat([batch["history_delta_t"], torch.zeros((B, extra))], dim=1)
+
+        padded["future"] = torch.cat([batch["future"], torch.full((B, extra, F), -99.0)], dim=1)
+        padded["future_mask"] = torch.cat([batch["future_mask"], torch.ones((B, extra, F), dtype=torch.bool)], dim=1)
+        padded["future_padding_mask"] = torch.cat([batch["future_padding_mask"], torch.ones((B, extra), dtype=torch.bool)], dim=1)
+        padded["future_delta_t"] = torch.cat([batch["future_delta_t"], torch.zeros((B, extra))], dim=1)
+
+        torch.testing.assert_close(model(padded), reference, atol=1e-5, rtol=1e-5)
+
+    def test_works_with_fully_masked_future(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        altered = dict(batch)
+        altered["future_mask"] = torch.ones_like(batch["future_mask"])
+        altered["future"] = torch.zeros_like(batch["future"])
+        validate_predictions(self._make_gru()(altered), batch_size=4, require_monotonic_quantiles=True)
+
+    def test_loss_decreases_when_overfitting_one_batch(self) -> None:
+        torch.manual_seed(0)
+        batch = make_dummy_batch(batch_size=12, seed=5)
+        model = EncoderDecoderGRU(num_features=N_DEFAULT_FEATURES, hidden_dim=32, num_layers=1, dropout=0.0)
+        criterion = PinballLoss()
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+
+        with torch.no_grad():
+            initial = criterion(model(batch), batch["target"], batch["target_mask"]).item()
+        for _ in range(120):
+            optimizer.zero_grad()
+            loss = criterion(model(batch), batch["target"], batch["target_mask"])
+            loss.backward()
+            optimizer.step()
+        self.assertLess(loss.item(), 0.5 * initial)
+
+    def test_odd_hidden_dim_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            EncoderDecoderGRU(num_features=N_DEFAULT_FEATURES, hidden_dim=33)
+
+
+class TestCrossAttentionForecaster(unittest.TestCase):
+    """Test per il Modello B (Encoder–Decoder Transformer con Cross-Attention)."""
+
+    @staticmethod
+    def _make_transformer(num_features: int = N_DEFAULT_FEATURES, **kwargs) -> CrossAttentionForecaster:
+        torch.manual_seed(0)
+        params = {
+            "d_model": 32,
+            "nhead": 4,
+            "num_encoder_layers": 2,
+            "num_decoder_layers": 2,
+            "dim_feedforward": 64,
+            "dropout": 0.0,
+            **kwargs,
+        }
+        model = CrossAttentionForecaster(num_features=num_features, **params)
+        _randomize_head(model.head)
+        return model.eval()
+
+    def test_contract_and_monotonic_quantiles(self) -> None:
+        batch = make_dummy_batch(batch_size=8)
+        preds = self._make_transformer()(batch)
+        validate_predictions(preds, batch_size=8, require_monotonic_quantiles=True)
+
+    def test_untrained_model_equals_persistence(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        model = CrossAttentionForecaster(num_features=N_DEFAULT_FEATURES, d_model=32, nhead=4).eval()
+        torch.testing.assert_close(model(batch)[..., 1], PersistenceModel()(batch)[..., 1])
+
+    def test_default_and_ablated_feature_counts(self) -> None:
+        for num_features in (N_DEFAULT_FEATURES, N_DEFAULT_FEATURES - 1):
+            batch = make_dummy_batch(batch_size=4, num_features=num_features)
+            preds = self._make_transformer(num_features=num_features)(batch)
+            validate_predictions(preds, batch_size=4, require_monotonic_quantiles=True)
+
+        with self.assertRaises(ValueError):
+            self._make_transformer(num_features=N_DEFAULT_FEATURES)(
+                make_dummy_batch(num_features=N_DEFAULT_FEATURES - 1)
+            )
+
+    def test_long_sequences_160_days(self) -> None:
+        batch = make_dummy_batch(
+            batch_size=3, min_hist_len=150, max_hist_len=160, min_fut_len=150, max_fut_len=160
+        )
+        validate_predictions(self._make_transformer()(batch), batch_size=3, require_monotonic_quantiles=True)
+
+    def test_metadata_and_targets_do_not_affect_predictions(self) -> None:
+        batch = make_dummy_batch(batch_size=6)
+        model = self._make_transformer()
+        reference = model(batch)
+
+        altered = dict(batch)
+        altered["area"] = ["ALTRA_AREA"] * 6
+        altered["climate"] = ["unknown"] * 6
+        altered["sample_idx"] = batch["sample_idx"] + 1000
+        altered["target"] = torch.randn_like(batch["target"]) * 10.0
+        altered["target_raw"] = torch.rand_like(batch["target_raw"])
+        torch.testing.assert_close(model(altered), reference)
+
+    def test_decoder_is_strictly_causal(self) -> None:
+        # Modificando il meteo futuro DOPO il 1° target, la maschera causale del
+        # Transformer Decoder deve lasciare identica la predizione dello step 1.
+        batch = make_dummy_batch(batch_size=8, seed=9)
+        model = self._make_transformer()
+        reference = model(batch)
+
+        first_target = batch["future_target_positions"][:, 0]
+        days = torch.arange(batch["future"].shape[1]).unsqueeze(0)
+        after_first = (days > first_target.unsqueeze(1)).unsqueeze(-1)
+        change = after_first & ~batch["future_mask"]
+
+        altered = dict(batch)
+        altered["future"] = torch.where(change, batch["future"] + 5.0, batch["future"])
+        preds = model(altered)
+
+        torch.testing.assert_close(preds[:, 0], reference[:, 0], atol=1e-5, rtol=1e-5)
+        self.assertFalse(torch.allclose(preds[:, 2], reference[:, 2]))
+
+    def test_padding_does_not_affect_predictions(self) -> None:
+        # Aggiungendo 10 giorni di padding finto (valori estremi 99/-99),
+        # key_padding_mask deve bloccarli del tutto nell'attention.
+        batch = make_dummy_batch(batch_size=4, seed=6)
+        model = self._make_transformer()
+        reference = model(batch)
+
+        B, _, F = batch["history"].shape
+        extra = 10
+        padded = dict(batch)
+        padded["history"] = torch.cat([batch["history"], torch.full((B, extra, F), 99.0)], dim=1)
+        padded["history_mask"] = torch.cat([batch["history_mask"], torch.ones((B, extra, F), dtype=torch.bool)], dim=1)
+        padded["history_padding_mask"] = torch.cat([batch["history_padding_mask"], torch.ones((B, extra), dtype=torch.bool)], dim=1)
+        padded["history_delta_t"] = torch.cat([batch["history_delta_t"], torch.zeros((B, extra))], dim=1)
+
+        padded["future"] = torch.cat([batch["future"], torch.full((B, extra, F), -99.0)], dim=1)
+        padded["future_mask"] = torch.cat([batch["future_mask"], torch.ones((B, extra, F), dtype=torch.bool)], dim=1)
+        padded["future_padding_mask"] = torch.cat([batch["future_padding_mask"], torch.ones((B, extra), dtype=torch.bool)], dim=1)
+        padded["future_delta_t"] = torch.cat([batch["future_delta_t"], torch.zeros((B, extra))], dim=1)
+
+        torch.testing.assert_close(model(padded), reference, atol=1e-5, rtol=1e-5)
+
+    def test_works_with_fully_masked_future(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        altered = dict(batch)
+        altered["future_mask"] = torch.ones_like(batch["future_mask"])
+        altered["future"] = torch.zeros_like(batch["future"])
+        validate_predictions(self._make_transformer()(altered), batch_size=4, require_monotonic_quantiles=True)
+
+    def test_loss_decreases_when_overfitting_one_batch(self) -> None:
+        torch.manual_seed(0)
+        batch = make_dummy_batch(batch_size=12, seed=8)
+        model = CrossAttentionForecaster(
+            num_features=N_DEFAULT_FEATURES,
+            d_model=32,
+            nhead=4,
+            num_encoder_layers=1,
+            num_decoder_layers=1,
+            dim_feedforward=64,
+            dropout=0.0,
+        )
+        criterion = PinballLoss()
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+
+        with torch.no_grad():
+            initial = criterion(model(batch), batch["target"], batch["target_mask"]).item()
+        for _ in range(120):
+            optimizer.zero_grad()
+            loss = criterion(model(batch), batch["target"], batch["target_mask"])
+            loss.backward()
+            optimizer.step()
+        self.assertLess(loss.item(), 0.5 * initial)
+
+    def test_invalid_dimensions_raise(self) -> None:
+        with self.assertRaises(ValueError):
+            CrossAttentionForecaster(num_features=N_DEFAULT_FEATURES, d_model=30, nhead=4)  # non divisibile
+        with self.assertRaises(ValueError):
+            CrossAttentionForecaster(num_features=N_DEFAULT_FEATURES, d_model=33, nhead=3)  # dispari
 
 
 class TestBuildModel(unittest.TestCase):

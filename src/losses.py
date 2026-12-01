@@ -129,41 +129,110 @@ def pinball_loss(
     return loss.sum() / n_valid
 
 
+def index_coupling_penalty(
+    preds: torch.Tensor,
+    last_obs: torch.Tensor,
+    target_mask: torch.Tensor | None = None,
+    median_quantile_idx: int = 1,
+) -> torch.Tensor:
+    """Penalità opzionale di coerenza fisica tra le variazioni di NDVI e GNDVI.
+
+    Calcola la media di |Δq0.5_NDVI - Δq0.5_GNDVI|, dove Δq0.5_c = q0.5_c - last_obs_c.
+    Scoraggia traiettorie fisicamente implausibili (es. NDVI che sale bruscamente
+    mentre GNDVI crolla nello stesso intervallo), senza forzare NDVI == GNDVI.
+
+    Usata solo quando `training.coupling_weight > 0` (di default è spenta a 0.0).
+    """
+    if preds.ndim != 4 or preds.shape[2] < 2:
+        raise ValueError(
+            f"index_coupling_penalty richiede preds (B, H, C>=2, Q), trovato {tuple(preds.shape)}."
+        )
+    if last_obs.ndim != 2 or last_obs.shape[0] != preds.shape[0] or last_obs.shape[1] < 2:
+        raise ValueError(
+            f"last_obs deve avere shape ({preds.shape[0]}, C>=2), trovato {tuple(last_obs.shape)}."
+        )
+
+    # Mediana prevista per NDVI (indice 0) e GNDVI (indice 1) rispetto all'ultimo valore osservato.
+    delta_ndvi = preds[:, :, 0, median_quantile_idx] - last_obs[:, 0:1]    # (B, H)
+    delta_gndvi = preds[:, :, 1, median_quantile_idx] - last_obs[:, 1:2]   # (B, H)
+    diff = (delta_ndvi - delta_gndvi).abs()                                # (B, H)
+
+    if target_mask is not None:
+        # La coppia è valida solo se entrambi i target NDVI e GNDVI sono presenti.
+        valid = (~target_mask[:, :, 0]) & (~target_mask[:, :, 1])
+        diff = torch.where(valid, diff, torch.zeros_like(diff))
+        n_valid = int(valid.sum().item())
+        if n_valid == 0:
+            return diff.sum() * 0.0
+        return diff.sum() / n_valid
+
+    return diff.mean()
+
+
 class PinballLoss(nn.Module):
     """Versione nn.Module della Pinball Loss, da usare come criterio nel training.
 
     I quantili sono salvati come buffer: si spostano automaticamente su GPU con
     `criterion.to(device)` e non sono parametri addestrabili.
+
+    Opzione `coupling_weight` (default 0.0 = spenta):
+    se > 0, aggiunge `coupling_weight * |Δq0.5_NDVI - Δq0.5_GNDVI|` per
+    sperimentare la coerenza fisica tra NDVI e GNDVI (esperimento opzionale).
     """
 
-    def __init__(self, quantiles: Sequence[float] = QUANTILES, reduction: str = "mean") -> None:
+    def __init__(
+        self,
+        quantiles: Sequence[float] = QUANTILES,
+        reduction: str = "mean",
+        coupling_weight: float = 0.0,
+    ) -> None:
         super().__init__()
         _check_quantiles(quantiles)
         if reduction not in _REDUCTIONS:
             raise ValueError(f"reduction deve essere uno tra {_REDUCTIONS}, trovato {reduction!r}.")
+        if coupling_weight < 0.0:
+            raise ValueError(f"coupling_weight deve essere >= 0.0, trovato {coupling_weight}.")
+        if coupling_weight > 0.0 and reduction != "mean":
+            raise ValueError("coupling_weight > 0 è supportato solo con reduction='mean'.")
+
         self.reduction = reduction
+        self.coupling_weight = float(coupling_weight)
         self.register_buffer("quantiles", torch.tensor(list(quantiles), dtype=torch.float32))
+        # Indice del quantile più vicino alla mediana (0.5), usato dall'eventuale coupling.
+        q_list = list(quantiles)
+        self._median_idx = min(range(len(q_list)), key=lambda i: abs(q_list[i] - 0.5))
 
     def forward(
         self,
         preds: torch.Tensor,
         target: torch.Tensor,
         target_mask: torch.Tensor | None = None,
+        last_obs: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return pinball_loss(preds, target, self.quantiles, target_mask, self.reduction)
+        loss = pinball_loss(preds, target, self.quantiles, target_mask, self.reduction)
+        if self.coupling_weight > 0.0:
+            if last_obs is None:
+                raise ValueError(
+                    "PinballLoss con coupling_weight > 0 richiede `last_obs` per calcolare ΔNDVI e ΔGNDVI."
+                )
+            loss = loss + self.coupling_weight * index_coupling_penalty(
+                preds, last_obs, target_mask, median_quantile_idx=self._median_idx
+            )
+        return loss
 
 
 def build_loss(cfg: Mapping[str, Any] | None = None) -> nn.Module:
     """Crea la loss indicata in config.yaml (chiave `training.loss`).
 
-    I quantili vengono letti da `task.quantiles`. Per aggiungere una nuova loss
-    (ad esempio per un'ablation) basta implementarla in questo file e
-    aggiungere un ramo qui sotto: il training loop non va modificato.
+    I quantili vengono letti da `task.quantiles`, e l'eventuale penalità di
+    coerenza NDVI/GNDVI da `training.coupling_weight` (default 0.0 = spenta).
     """
     cfg = cfg or {}
-    name = str(cfg.get("training", {}).get("loss", "pinball")).lower()
+    tcfg = cfg.get("training", {})
+    name = str(tcfg.get("loss", "pinball")).lower()
     quantiles = cfg.get("task", {}).get("quantiles", QUANTILES)
+    coupling_weight = float(tcfg.get("coupling_weight", 0.0))
 
     if name == "pinball":
-        return PinballLoss(quantiles=quantiles)
+        return PinballLoss(quantiles=quantiles, coupling_weight=coupling_weight)
     raise ValueError(f"Loss non supportata: {name!r}. Disponibili: 'pinball'.")

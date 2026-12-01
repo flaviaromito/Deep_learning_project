@@ -40,7 +40,7 @@ from torch import nn
 
 from src.config import PROJECT_ROOT
 from src.contract import make_dummy_batch, move_batch_to_device, validate_batch
-from src.losses import build_loss
+from src.losses import PinballLoss, build_loss
 from src.models import build_model, infer_num_features
 
 # Versione del formato del checkpoint: da incrementare se cambia la struttura di best.pt.
@@ -176,7 +176,10 @@ def run_epoch(
 
         with torch.set_grad_enabled(training):
             preds = model(batch)
-            loss = criterion(preds, batch["target"], batch["target_mask"])
+            if isinstance(criterion, PinballLoss) and criterion.coupling_weight > 0.0:
+                loss = criterion(preds, batch["target"], batch["target_mask"], last_obs=batch["last_obs"])
+            else:
+                loss = criterion(preds, batch["target"], batch["target_mask"])
 
         # Una loss non finita significa dati o learning rate fuori controllo:
         # meglio fermarsi subito che proseguire con pesi corrotti.
