@@ -1,32 +1,37 @@
 """Domain Exploratory Data Analysis (Domain EDA) — Fisica della Clorofilla e Agrometeorologia.
 
-Indaga empiricamente sui 4 split di GreenEarthNet (140.122 finestre totali) le leggi
-biofisiche, spettrali e agrometeorologiche dietro la previsione di NDVI, GNDVI ed EVI:
+Protocollo metodologico (zero test-set peeking):
+- Le Sezioni 1–4 e la diagnosi degli artefatti sensore/E-OBS sono calcolate ESCLUSIVAMENTE
+  sullo split `train` (104.699 finestre) e ancorate alla letteratura biofisica/agronomica
+  (Gitelson et al., 1996, 2003; Allen et al., 1998 FAO-56; Porter & Gawith, 1999). Tutte le
+  scelte di feature engineering in `src/preprocessing.py` derivano unicamente da qui.
+- La caratterizzazione degli split `id`, `ood_s` e `ood_t` (Sezione 5) è prodotta in sola
+  lettura come appendice diagnostica per interpretare a posteriori l'error analysis finale,
+  senza alcuno sconfinamento nella progettazione di soglie, feature o iperparametri.
 
-1. Spettroscopia della clorofilla e saturazione di Beer-Lambert:
+Temi analizzati:
+1. Spettroscopia della clorofilla e saturazione di Beer-Lambert (solo `train`):
    - transizione ottica suolo/stoppie (Red > Green, GNDVI > NDVI) vs chioma clorofilliana
      attiva (Green > Red, NDVI > GNDVI);
    - saturazione dell'NDVI ad alta biomassa rispetto a EVI e al Chlorophyll Index Green
      (CI_green = 2*GNDVI / (1 - GNDVI), Gitelson et al. 2003);
    - ricostruzione algebrica del rapporto visibile Green/Red senza bande grezze.
-2. Fenologia delle colture europee per clima di Köppen e fascia latitudinale (MGRS / gradi):
-   - inversione stagionale tra cereali autunno-vernini mediterranei (Csa/BSk: picco primaverile,
-     senescenza/mietitura estiva) e colture continentali/boreali (Cfb/Dfb/Dfc: picco estivo);
-   - dimostrazione sul 100% di `ood_s` (dove climate="unknown") del perché `day_of_year` da solo
-     non basta a generalizzare nello spazio.
-3. Driver agrometeorologici della sintesi e degradazione della clorofilla:
-   - Vapor Pressure Deficit (VPD, formula di Tetens) x Pioggia cumulata (chiusura stomatica
-     e foto-ossidazione della clorofilla);
-   - risposta non-lineare alla temperatura: ottimo fotosintetico vs soglia di Heat Stress (>30°C);
-   - confronto predittivo tra feature fisiche derivate (cumulate, VPD, GDD, slope) e feature grezze.
-4. Dinamica temporale, velocità storica (slope) ed eteroschedasticità asimmetrica dei quantili:
+2. Fenologia delle colture europee per clima di Köppen (solo `train`):
+   - inversione stagionale interna al `train` tra cereali autunno-vernini mediterranei
+     (Csa/BSk: picco primaverile, senescenza/mietitura estiva) e colture temperato-continentali/boreali
+     (Cfb/Dfb/Dfc: picco tardo-primaverile/estivo), che rende ambiguo il solo `day_of_year`.
+3. Driver agrometeorologici della sintesi e degradazione della clorofilla (solo `train`):
+   - Vapor Pressure Deficit (VPD, formula di Tetens, FAO-56) x Pioggia cumulata;
+   - soglie termiche fisiologiche dei cereali (Porter & Gawith, 1999): base GDD (5°C),
+     ottimo fotosintetico e soglia critica di Heat Stress (>30°C).
+4. Dinamica temporale, artefatti nubi/vento ed eteroschedasticità dei quantili (solo `train`):
    - compressione del quantile alto (q0.9) per saturazione e coda lunga bassa (q0.1) per
      senescenza/raccolto ad alti livelli di clorofilla;
-   - allargamento dell'incertezza (q0.9 - q0.1) in funzione dell'orizzonte effettivo Δt (giorni).
-5. Diagnosi di dominio degli shift OOD e artefatti sensore/dataset:
-   - siccità e ondate di calore del 2021-2022 su `ood_t` (stesse 80 aree di `train`/`id`);
-   - effetto di nubi/ombre residue nei giorni "clear-sky" a t0 (rimbalzo apparente a step 1);
-   - localizzazione temporale e spaziale dell'anomalia `wind == 0` nel `train`.
+   - allargamento dell'incertezza (q0.9 - q0.1) in funzione dell'orizzonte effettivo Δt (giorni);
+   - nubi/ombre residue nei giorni "clear-sky" a t0 (34% del `train`) e bimodalità `wind == 0`
+     in 32/84 aree del `train` (stazioni E-OBS mancanti codificate con 0.0).
+5. Appendice diagnostica sugli split di benchmark (`id`, `ood_s`, `ood_t` — sola lettura):
+   - distribuzione per fascia latitudinale di `ood_s` e anomalie termico-evaporative estive di `ood_t`.
 
 Uso:
     python -m src.domain_eda

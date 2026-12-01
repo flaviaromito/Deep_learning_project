@@ -292,12 +292,12 @@ Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 
 - Correlazione molto forte tra gli indici nel train: NDVI–GNDVI 0.949, NDVI–EVI 0.885, GNDVI–EVI 0.797. Questo giustifica un modello **multi-task condiviso** che preveda i tre indici insieme.
 - Shift spaziale evidente in `ood_s` (NDVI medio 0.489 contro 0.446 del train; EVI medio 0.380 contro 0.322).
 
-**Insidie individuate**
+**Insidie strutturali e di schema individuate**
 
-1. **`climate` è `"unknown"` nel 100% di `ood_s`** (nel train è lo 0.5%): non va usata come input, solo per diagnostica e per stratificare la validazione.
-2. **Anomalia sul vento**: nel train il 52.3% dei giorni ha `wind == 0` (probabilmente un valore mancante codificato come 0), contro il 3–4.5% degli altri split. Da trattare con attenzione (ablation, oppure come mancante con maschera).
-3. **Più `NaN` nel meteo fuori dal train**: in `id` e `ood_t` la quota di `NaN` su radiazione solare, pressione, umidità, pioggia e temperatura è 3–6 volte quella del train. Il modello deve ricevere le maschere delle feature meteo e probabilmente beneficia di *feature-masking augmentation* in training.
-4. **Rumore del meteo futuro crescente con l'orizzonte**: circa 5–10% della deviazione standard della feature al giorno +1, fino a circa 10–21% al giorno +25.
+1. **`climate` è `"unknown"` nel 100% di `ood_s`** (nel train è lo 0.5%): per vincolo di schema non va mai usata come input, ma solo per diagnostica e per stratificare la validazione interna.
+2. **Anomalia strumentale sul vento nel `train`**: già dentro il `train` 32 aree su 84 presentano `wind == 0.0` in >95% dei giorni (52.3% complessivo del `train`, contro valori fisiologici positivi nelle altre 52 aree e negli altri split), indice di stazioni anemometriche E-OBS mancanti codificate come `0.0` anziché `NaN`.
+3. **`NaN` sulle variabili meteo**: i `NaN` non riguardano solo gli indici clear-sky ma anche i sensori meteo (già presenti nel `train` e 3–6 volte più frequenti nella diagnostica di `id` e `ood_t`). In linea con i vincoli della traccia, il modello riceve sempre le maschere element-wise complete (`history_mask`, `future_mask`).
+4. **Rumore del meteo futuro crescente con l'orizzonte**: nel `train` il rumore sintetico sulle previsioni meteo passa da circa il 5–10% della deviazione standard al giorno +1 fino a circa il 10–21% al giorno +25.
 
 **Baseline di persistenza** (previsione = ultima osservazione clear-sky, per tutti e 3 gli step): è il riferimento minimo da battere. L'errore cresce con lo step ed è più alto fuori distribuzione, in particolare su `ood_s`. Valori sulla scala originale (dettaglio completo in `runs/eda/eda_summary.json`):
 
@@ -323,11 +323,13 @@ Un modello utile deve scendere chiaramente sotto questi valori, soprattutto su `
 
 ### Studio del dominio sulla Clorofilla (Domain EDA)
 
-Lo studio completo (dettagli e formule in [`docs/domain_eda.md`](docs/domain_eda.md), generato con `python -m src.domain_eda`) ha tradotto la biofisica della clorofilla e l'agrometeorologia nella pipeline di preprocessing:
+Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_eda.md), generato con `python -m src.domain_eda`) ha tradotto la letteratura biofisica/agronomica e l'analisi empirica sul **solo split `train`** ($N = 104.699$, zero *test-set peeking*) in un set modulare di feature derivate attivabili per ablation da `config.yaml`:
 
-- **Saturazione di Beer-Lambert e indici spettrali derivati**: sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.7%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+11.0%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.565$.
-- **Inversione fenologica Nord–Sud su `ood_s`**: il `train` è al 57.2% mediterraneo/semi-arido (`Csa + BSk`, cereali vernini già in senescenza ad aprile–maggio), mentre `ood_s` è al 57.6% centro-settentrionale/boreale (`48°–61°N`, in pieno *green-up* negli stessi mesi). Per disambiguare `day_of_year` vengono aggiunti **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (formula di Tetens, miglior predittore meteo singolo su colture attive con $\rho = -0.288$ su $\Delta\text{GNDVI}$ e centrale anche per la siccità estiva 2022 in `ood_t`).
-- **Nubi residue a $t_0$ e anomalia `wind == 0`**: nel 34% delle finestre il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre `wind == 0` nel `train` deriva da 32/84 aree prive di stazioni E-OBS pre-2020 ed è gestito tramite `mask_wind_zeros: true`.
+- **Saturazione di Beer-Lambert e indici spettrali derivati (*Gitelson et al., 1996, 2003*)**: nel `train`, sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.7%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+11.0%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.565$.
+- **Inversione fenologica Nord–Sud già interna al `train` e driver fisiologici (*FAO-56; Porter & Gawith, 1999*)**: dentro il `train` la variazione primaverile di clorofilla ha segno opposto a parità di `day_of_year` tra climi mediterranei/semi-aridi (`Csa + BSk`, 57.2% del `train`, già in senescenza ad aprile–maggio) e climi temperati/continentali/boreali (`Cfb + Dfb + Dfc`, 36.3% del `train`, in pieno *green-up*). Poiché `climate` non è utilizzabile in input su regioni inedite, per disambiguare il calendario astronomico vengono affiancati gli indicatori fisiologici canonici dei cereali: **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (equazione di Tetens, miglior predittore meteo singolo sulle colture attive del `train` con $\rho = -0.288$ su $\Delta\text{GNDVI}$).
+- **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 34.0% delle finestre del `train` il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre già all'interno del `train` 32 aree su 84 presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestito tramite `mask_wind_zeros: true`.
+
+> Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la loro inclusione definitiva rispetto alle sole 21 feature grezze ($F = 31$ vs $F = 21$) viene decisa tramite ablation study sul sottoinsieme di validazione `val`.
 
 ---
 

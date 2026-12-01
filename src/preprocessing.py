@@ -91,9 +91,10 @@ def apply_wind_zero_mask(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Marca `wind == 0.0` come dato mancante (`mask = True`, valore `NaN`).
 
-    Motivazione (Domain EDA, `docs/domain_eda.md` sez. 5.3): in 32/84 aree dello split
-    `train` le stazioni anemometriche E-OBS mancanti pre-2020 sono state codificate
-    con `0.0` anziché `NaN` (52.3% dei giorni del train contro il 4-16% degli altri split).
+    Motivazione (Domain EDA sul solo `train`, `docs/domain_eda.md` sez. 5.2): già dentro
+    lo split `train` 32 aree su 84 presentano `wind == 0.0` in >95% dei giorni (contro
+    valori fisiologici positivi nelle altre 52 aree), identificando stazioni anemometriche
+    E-OBS mancanti codificate con `0.0` anziché `NaN`.
     """
     out_val = values.copy()
     out_mask = masks.copy()
