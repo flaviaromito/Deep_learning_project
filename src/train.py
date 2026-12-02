@@ -28,6 +28,7 @@ import copy
 import json
 import math
 import random
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ import numpy as np
 import torch
 import yaml
 from torch import nn
+from tqdm import tqdm
 
 from src.config import PROJECT_ROOT
 from src.contract import QUANTILES, make_dummy_batch, move_batch_to_device, validate_batch
@@ -150,6 +152,14 @@ def build_scheduler(
 # =============================================================================
 
 
+def _loader_len(loader: Iterable[Any]) -> int | None:
+    """Restituisce il numero di batch del loader se noto, altrimenti None."""
+    try:
+        return len(loader)  # type: ignore[arg-type]
+    except TypeError:
+        return None
+
+
 def run_epoch(
     model: nn.Module,
     loader: Iterable[Mapping[str, Any]],
@@ -160,6 +170,9 @@ def run_epoch(
     grad_clip: float | None = None,
     check_contract: bool = False,
     check_delta_t_values: bool = True,
+    show_progress: bool = False,
+    progress_desc: str | None = None,
+    overall_pbar: tqdm | None = None,
 ) -> float:
     """Percorre una volta il loader e restituisce la loss media.
 
@@ -177,41 +190,72 @@ def run_epoch(
             per scoprire subito dati non conformi invece di avere errori oscuri.
         check_delta_t_values: inoltrato a `validate_batch` (False quando
             `preprocessing.add_delta_t: false` in ablation).
+        show_progress: se True mostra una barra tqdm ad alta risoluzione per i batch.
+        progress_desc: etichetta della barra dell'epoca corrente.
+        overall_pbar: barra tqdm complessiva dell'addestramento, aggiornata ad ogni batch.
     """
     training = optimizer is not None
     model.train(training)
 
     total_loss = 0.0
     total_valid = 0
-    for i, batch in enumerate(loader):
-        if check_contract and i == 0:
-            validate_batch(batch, check_delta_t_values=check_delta_t_values)
-        batch = move_batch_to_device(batch, device)
-        n_valid = int((~batch["target_mask"]).sum().item())
+    n_batches = _loader_len(loader)
+    epoch_pbar = (
+        tqdm(
+            total=n_batches,
+            desc=progress_desc or ("train" if training else "val"),
+            position=1 if overall_pbar is not None else 0,
+            leave=False,
+            dynamic_ncols=True,
+            ascii=False,
+            file=sys.stdout,
+            mininterval=0.1,
+            bar_format="{desc}: {percentage:5.1f}%|{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]{postfix}",
+        )
+        if show_progress
+        else None
+    )
 
-        with torch.set_grad_enabled(training):
-            preds = model(batch)
-            if isinstance(criterion, PinballLoss) and criterion.coupling_weight > 0.0:
-                loss = criterion(preds, batch["target"], batch["target_mask"], last_obs=batch["last_obs"])
-            else:
-                loss = criterion(preds, batch["target"], batch["target_mask"])
+    try:
+        for i, batch in enumerate(loader):
+            if check_contract and i == 0:
+                validate_batch(batch, check_delta_t_values=check_delta_t_values)
+            batch = move_batch_to_device(batch, device)
+            n_valid = int((~batch["target_mask"]).sum().item())
 
-        # Una loss non finita significa dati o learning rate fuori controllo:
-        # meglio fermarsi subito che proseguire con pesi corrotti.
-        if not torch.isfinite(loss):
-            raise RuntimeError(
-                f"Loss non finita ({loss.item()}) al batch {i}: controlla i dati, il learning rate e il gradient clipping."
-            )
+            with torch.set_grad_enabled(training):
+                preds = model(batch)
+                if isinstance(criterion, PinballLoss) and criterion.coupling_weight > 0.0:
+                    loss = criterion(preds, batch["target"], batch["target_mask"], last_obs=batch["last_obs"])
+                else:
+                    loss = criterion(preds, batch["target"], batch["target_mask"])
 
-        if training:
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            if grad_clip is not None:
-                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-            optimizer.step()
+            # Una loss non finita significa dati o learning rate fuori controllo:
+            # meglio fermarsi subito che proseguire con pesi corrotti.
+            if not torch.isfinite(loss):
+                raise RuntimeError(
+                    f"Loss non finita ({loss.item()}) al batch {i}: controlla i dati, il learning rate e il gradient clipping."
+                )
 
-        total_loss += loss.item() * n_valid
-        total_valid += n_valid
+            if training:
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                if grad_clip is not None:
+                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                optimizer.step()
+
+            total_loss += loss.item() * n_valid
+            total_valid += n_valid
+
+            if epoch_pbar is not None:
+                if total_valid > 0:
+                    epoch_pbar.set_postfix(loss=f"{total_loss / total_valid:.5f}", refresh=False)
+                epoch_pbar.update(1)
+            if overall_pbar is not None:
+                overall_pbar.update(1)
+    finally:
+        if epoch_pbar is not None:
+            epoch_pbar.close()
 
     if total_valid == 0:
         raise ValueError("Il loader non contiene target validi (vuoto o tutti mascherati).")
@@ -424,56 +468,95 @@ def train(
     stopped_early = False
 
     check_delta_t = bool((cfg.get("preprocessing") or {}).get("add_delta_t", True))
+    n_train_batches = _loader_len(train_loader)
+    n_val_batches = _loader_len(val_loader)
+    total_steps = (
+        epochs * (n_train_batches + n_val_batches)
+        if n_train_batches is not None and n_val_batches is not None
+        else None
+    )
 
-    for epoch in range(1, epochs + 1):
-        start = time.time()
-        lr = optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
-
-        # Training (eventualmente con coupling_weight > 0) e validazione (sempre Pinball pura).
-        train_loss = run_epoch(
-            model, train_loader, train_criterion, device,
-            optimizer=optimizer, grad_clip=grad_clip,
-            check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
+    overall_pbar = (
+        tqdm(
+            total=total_steps,
+            desc="Addestramento",
+            position=0,
+            leave=True,
+            dynamic_ncols=True,
+            ascii=False,
+            file=sys.stdout,
+            mininterval=0.1,
+            bar_format="{desc}: {percentage:6.2f}%|{bar}| {n_fmt}/{total_fmt} batch [{elapsed}<{remaining}, {rate_fmt}]{postfix}",
         )
-        val_loss = run_epoch(
-            model, val_loader, val_criterion, device,
-            check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
-        )
+        if verbose
+        else None
+    )
 
-        # Salviamo il modello solo se la validazione migliora (early stopping + miglior epoca).
-        if val_loss < best_val:
-            best_val, best_epoch = val_loss, epoch
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            epochs_without_improvement = 0
-            if save:
-                save_checkpoint(checkpoint_path, best_state, cfg, num_features, best_val, best_epoch)
-        else:
-            epochs_without_improvement += 1
+    try:
+        for epoch in range(1, epochs + 1):
+            start = time.time()
+            lr = optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
 
-        # Lo scheduler plateau guarda la validazione; gli altri avanzano di un'epoca.
-        if scheduler is not None:
-            if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
-                scheduler.step(val_loss)
-            else:
-                scheduler.step()
-
-        history.append(
-            {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "lr": lr, "seconds": round(time.time() - start, 2)}
-        )
-        stopped_early = patience is not None and epochs_without_improvement >= patience
-        if save:
-            _write_history(out_dir / HISTORY_NAME, history, best_epoch, best_val, stopped_early)
-
-        if verbose:
-            marker = " *" if best_epoch == epoch else ""
-            print(
-                f"epoca {epoch:3d}/{epochs} | train {train_loss:.5f} | val {val_loss:.5f} | "
-                f"lr {lr:.2e} | {history[-1]['seconds']:.1f}s{marker}"
+            # Training (eventualmente con coupling_weight > 0) e validazione (sempre Pinball pura).
+            train_loss = run_epoch(
+                model, train_loader, train_criterion, device,
+                optimizer=optimizer, grad_clip=grad_clip,
+                check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
+                show_progress=verbose,
+                progress_desc=f"Epoca {epoch:3d}/{epochs} [train]",
+                overall_pbar=overall_pbar,
             )
-        if stopped_early:
+            val_loss = run_epoch(
+                model, val_loader, val_criterion, device,
+                check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
+                show_progress=verbose,
+                progress_desc=f"Epoca {epoch:3d}/{epochs} [val]  ",
+                overall_pbar=overall_pbar,
+            )
+
+            # Salviamo il modello solo se la validazione migliora (early stopping + miglior epoca).
+            if val_loss < best_val:
+                best_val, best_epoch = val_loss, epoch
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                epochs_without_improvement = 0
+                if save:
+                    save_checkpoint(checkpoint_path, best_state, cfg, num_features, best_val, best_epoch)
+            else:
+                epochs_without_improvement += 1
+
+            # Lo scheduler plateau guarda la validazione; gli altri avanzano di un'epoca.
+            if scheduler is not None:
+                if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                    scheduler.step(val_loss)
+                else:
+                    scheduler.step()
+
+            history.append(
+                {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "lr": lr, "seconds": round(time.time() - start, 2)}
+            )
+            stopped_early = patience is not None and epochs_without_improvement >= patience
+            if save:
+                _write_history(out_dir / HISTORY_NAME, history, best_epoch, best_val, stopped_early)
+
+            if overall_pbar is not None:
+                overall_pbar.set_postfix(ep=f"{epoch}/{epochs}", best_val=f"{best_val:.5f}")
             if verbose:
-                print(f"Early stopping: nessun miglioramento per {patience} epoche (migliore: epoca {best_epoch}).")
-            break
+                marker = " *" if best_epoch == epoch else ""
+                tqdm.write(
+                    f"epoca {epoch:3d}/{epochs} | train {train_loss:.5f} | val {val_loss:.5f} | "
+                    f"lr {lr:.2e} | {history[-1]['seconds']:.1f}s{marker}",
+                    file=sys.stdout,
+                )
+            if stopped_early:
+                if verbose:
+                    tqdm.write(
+                        f"Early stopping: nessun miglioramento per {patience} epoche (migliore: epoca {best_epoch}).",
+                        file=sys.stdout,
+                    )
+                break
+    finally:
+        if overall_pbar is not None:
+            overall_pbar.close()
 
     # Il modello restituito ha i pesi dell'epoca migliore, non dell'ultima.
     if best_state is not None:
