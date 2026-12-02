@@ -7,8 +7,8 @@ Uso:
     python main.py train --epochs 5 --name prova1
     python main.py train --config altra.yaml --output-dir runs/mio_esperimento
 
-La valutazione sugli split id / ood-s / ood-t (`python main.py eval`) verrà
-aggiunta insieme a src/eval.py (le metriche sono già in src/metrics.py).
+    python main.py eval runs/transformer_f31/best.pt          # valuta su id / ood_s / ood_t
+    python main.py eval runs/*/best.pt --splits val id ood_s ood_t
 """
 
 from __future__ import annotations
@@ -32,6 +32,14 @@ def _build_parser() -> argparse.ArgumentParser:
     train.add_argument("--name", default=None, help="sovrascrive output.experiment_name")
     train.add_argument("--epochs", type=int, default=None, help="sovrascrive training.epochs")
     train.add_argument("--output-dir", type=Path, default=None, help="cartella esatta degli output (default: runs/<name>)")
+
+    ev = sub.add_parser("eval", help="valuta uno o più checkpoint su id / ood_s / ood_t (scala originale)")
+    ev.add_argument("checkpoints", nargs="+", type=Path, help="file best.pt da valutare (es. runs/*/best.pt)")
+    ev.add_argument("--splits", nargs="+", default=None, help="split da valutare (default: id ood_s ood_t; anche val)")
+    ev.add_argument("--device", default="auto", help="auto | cpu | cuda | mps (default: auto)")
+    ev.add_argument("--batch-size", type=int, default=None, help="batch size di inferenza (default: training.batch_size)")
+    ev.add_argument("--summary-dir", type=Path, default=None, help="cartella del riepilogo (default: runs/eval_summary)")
+    ev.add_argument("--no-mase", action="store_true", help="non calcola la MASE (evita di caricare il train)")
     return parser
 
 
@@ -64,10 +72,26 @@ def _run_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_eval(args: argparse.Namespace) -> int:
+    from src.eval import DEFAULT_EVAL_SPLITS, run_evaluation
+
+    run_evaluation(
+        args.checkpoints,
+        splits=tuple(args.splits) if args.splits else DEFAULT_EVAL_SPLITS,
+        device=args.device,
+        batch_size=args.batch_size,
+        summary_dir=args.summary_dir,
+        use_mase=not args.no_mase,
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "train":
         return _run_train(args)
+    if args.command == "eval":
+        return _run_eval(args)
     raise AssertionError(f"Comando non gestito: {args.command}")  # argparse impedisce di arrivarci
 
 
