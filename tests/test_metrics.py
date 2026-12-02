@@ -8,6 +8,7 @@ import numpy as np
 
 from src.metrics import (
     coverage,
+    crps,
     evaluate_predictions_by_group,
     evaluate_predictions,
     inverse_transform_targets,
@@ -37,6 +38,18 @@ class TestMetrics(unittest.TestCase):
         report = evaluate_predictions(preds, target)
         self.assertEqual(report["point"]["mae"]["by_horizon_target"].shape, (2, 1))
         self.assertEqual(report["uncertainty"]["coverage_80"], 1.0)
+
+    def test_crps_constant_tails_and_grid_endpoints(self) -> None:
+        target = np.zeros((1, 1, 1))
+        preds = np.array([[[[-2.0, 1.0, 3.0]]]])
+        for quantiles, expected in (
+            ((0.1, 0.5, 0.9), 0.65),
+            ((0.0, 0.5, 0.9), 0.60),
+            ((0.1, 0.5, 1.0), 0.55),
+            ((0.0, 0.5, 1.0), 0.50),
+        ):
+            with self.subTest(quantiles=quantiles):
+                self.assertAlmostEqual(crps(preds, target, quantiles), expected)
 
     def test_invalid_quantiles_are_rejected(self) -> None:
         target = np.ones((2, 1, 1))

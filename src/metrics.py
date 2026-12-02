@@ -158,17 +158,10 @@ def crps(
     quantiles: Sequence[float] = QUANTILES,
     target_mask: Array | None = None,
 ) -> float:
-    """Approximate the full CRPS from a finite quantile forecast.
+    """Approssima il CRPS con la regola dei trapezi su ``[0, 1]``.
 
-    The task provides only a few quantiles. The implementation interpolates
-    the quantile function between them and uses constant tails on ``[0, 1]``;
-    therefore the result is an approximation, not an exact continuous CRPS.
-    """
-    """Approssimazione CRPS dalla previsione a quantili.
-
-    Integra numericamente la pinball loss tra i quantili forniti. È una
-    misura coerente per confrontare esperimenti con la stessa griglia
-    ``(0.1, 0.5, 0.9)``; le code esterne non osservabili vengono omesse.
+    Integra il doppio della pinball loss ai quantili forniti e agli estremi.
+    Nelle code, la previsione resta costante al valore del quantile più vicino.
     """
     preds = np.asarray(preds, dtype=np.float64)
     target = np.asarray(target, dtype=np.float64)
@@ -178,12 +171,16 @@ def crps(
     if preds.shape != target.shape + (q.size,):
         raise ValueError("Shape incompatibile tra preds, target e quantiles.")
     mask = _validate_mask(target, target_mask)
-    # Approximate the full [0, 1] CRPS using a piecewise-linear quantile
-    # function and constant tails outside the supplied quantile grid.
-    grid = np.unique(np.concatenate(([0.0], q, [1.0])))
-    flat_preds = preds.reshape(-1, q.size)
-    grid_preds = np.stack([np.interp(grid, q, row) for row in flat_preds], axis=0)
-    grid_preds = grid_preds.reshape(target.shape + (grid.size,))
+    grid_parts = [q]
+    pred_parts = [preds]
+    if q[0] > 0.0:
+        grid_parts.insert(0, [0.0])
+        pred_parts.insert(0, preds[..., :1])
+    if q[-1] < 1.0:
+        grid_parts.append([1.0])
+        pred_parts.append(preds[..., -1:])
+    grid = np.concatenate(grid_parts)
+    grid_preds = np.concatenate(pred_parts, axis=-1)
     error = target[..., None] - grid_preds
     point_pinball = np.maximum(grid * error, (grid - 1.0) * error)
     integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
