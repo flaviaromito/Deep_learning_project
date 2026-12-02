@@ -430,6 +430,8 @@ def train(
 
     num_features = infer_num_features(cfg)
     model = build_model(cfg, num_features).to(device)
+    if hasattr(model, "fit_from_loader") and callable(model.fit_from_loader):
+        model.fit_from_loader(train_loader)
     train_criterion = build_loss(cfg).to(device)
     # In validazione monitoriamo SEMPRE la sola Pinball Loss pura (coupling_weight=0.0):
     # così `val_loss` ed early stopping sono 100% confrontabili anche tra esperimenti

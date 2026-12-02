@@ -19,6 +19,7 @@ from src.models import (
     CrossAttentionForecaster,
     EncoderDecoderGRU,
     PersistenceModel,
+    ProbabilisticPersistenceModel,
     ResidualMLPBaseline,
     build_model,
     infer_num_features,
@@ -58,6 +59,40 @@ class TestPersistenceModel(unittest.TestCase):
         expected = batch["last_obs"][:, None, :, None].expand(-1, 3, -1, 3)
         torch.testing.assert_close(preds, expected)
         self.assertEqual(sum(p.numel() for p in model.parameters()), 0)
+
+
+class TestProbabilisticPersistenceModel(unittest.TestCase):
+    def test_fit_from_loader_matches_empirical_residual_quantiles(self) -> None:
+        b1 = make_dummy_batch(batch_size=12, seed=10)
+        b2 = make_dummy_batch(batch_size=8, seed=11)
+        model = ProbabilisticPersistenceModel().fit_from_loader([b1, b2])
+
+        self.assertTrue(bool(model.fitted.item()))
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 0)
+
+        preds = model(b1)
+        validate_predictions(preds, batch_size=12, require_monotonic_quantiles=True)
+
+        # Verifica che gli offset coincidano con i quantili empirici dei residui validi.
+        res1 = (b1["target"] - b1["last_obs"][:, None, :]).masked_fill(b1["target_mask"], float("nan"))
+        res2 = (b2["target"] - b2["last_obs"][:, None, :]).masked_fill(b2["target_mask"], float("nan"))
+        all_res = torch.cat([res1, res2], dim=0).numpy()
+        for h in range(3):
+            for c in range(3):
+                valid = all_res[:, h, c]
+                valid = valid[valid == valid]  # rimuove NaN
+                expected_q = torch.tensor(
+                    [float(torch.quantile(torch.tensor(valid, dtype=torch.float64), q)) for q in (0.1, 0.5, 0.9)],
+                    dtype=torch.float32,
+                )
+                torch.testing.assert_close(model.offsets[h, c], expected_q, atol=1e-5, rtol=1e-5)
+
+    def test_center_on_last_obs_keeps_median_equal_to_persistence(self) -> None:
+        batch = make_dummy_batch(batch_size=16, seed=21)
+        model = ProbabilisticPersistenceModel(center_on_last_obs=True).fit_from_loader([batch])
+        preds = model(batch)
+        validate_predictions(preds, batch_size=16, require_monotonic_quantiles=True)
+        torch.testing.assert_close(preds[..., 1], PersistenceModel()(batch)[..., 1])
 
 
 class TestResidualMLPBaseline(unittest.TestCase):

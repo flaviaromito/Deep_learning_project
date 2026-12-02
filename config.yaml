@@ -68,10 +68,12 @@ task:
 # Modello (selezionabile via model.name; confronto sperimentale su val e OOD)
 # -----------------------------------------------------------------------------
 model:
-  name: residual_mlp          # modello da usare: persistence | residual_mlp | gru_encdec | transformer
+  name: residual_mlp          # modello da usare: persistence | probabilistic_persistence | residual_mlp | gru_encdec | transformer
   # Parametri di ciascun modello: viene letto solo il blocco del modello scelto in `name`.
   params:
     persistence: {}           # nessun parametro (ripete l'ultima osservazione)
+    probabilistic_persistence:
+      center_on_last_obs: false  # false: offset empirici su tutti e 3 i quantili; true: q0.5 = last_obs
     residual_mlp:
       hidden_dim: 128         # neuroni per strato nascosto
       num_layers: 2           # strati nascosti (Linear -> LayerNorm -> GELU -> Dropout)

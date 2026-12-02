@@ -19,12 +19,13 @@ Entrambi rispettano il contratto dei modelli (docs/batch_contract.md):
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
+import numpy as np
 import torch
 from torch import nn
 
-from src.contract import N_FUTURE, N_QUANTILES
+from src.contract import N_FUTURE, N_QUANTILES, N_TARGETS, QUANTILES
 from src.models.common import (
     DEFAULT_DELTA_T_SCALE,
     TREND_FEATURE_DIM,
@@ -65,6 +66,93 @@ class PersistenceModel(nn.Module):
         B, C = last_obs.shape
         # (B, C) -> (B, 1, C, 1) -> (B, 3, C, 3): stesso valore per ogni step e quantile.
         return last_obs[:, None, :, None].expand(B, N_FUTURE, C, N_QUANTILES).contiguous()
+
+
+class ProbabilisticPersistenceModel(nn.Module):
+    """Persistenza probabilistica: `last_obs` + offset empirici costanti dei quantili.
+
+    Stima sul solo split di train i quantili empirici dei residui della persistenza:
+
+        offsets[h, c, q] = Quantile_q(target_train[:, h, c] - last_obs_train[:, c])
+
+    e in inferenza prevede:
+
+        preds[b, h, c, q] = last_obs[b, c] + offsets[h, c, q]
+
+    Rispetta il contratto dei modelli (`(B, 3, 3, Q)`, quantili monotoni non
+    incrociati) e salva gli offset come buffer PyTorch dentro `best.pt`, così
+    `train.py` ed `eval.py` lo gestiscono come qualsiasi altro modello senza
+    ottimizzazione a gradiente (0 parametri addestrabili).
+    """
+
+    def __init__(
+        self,
+        num_features: int | None = None,
+        quantiles: Sequence[float] = QUANTILES,
+        center_on_last_obs: bool = False,
+    ) -> None:
+        super().__init__()
+        self.num_features = num_features
+        self.quantiles = tuple(float(q) for q in quantiles)
+        if not self.quantiles or any(not 0.0 < q < 1.0 for q in self.quantiles):
+            raise ValueError(f"I quantili devono essere in (0, 1), trovati {self.quantiles}.")
+        if any(b <= a for a, b in zip(self.quantiles, self.quantiles[1:])):
+            raise ValueError(f"I quantili devono essere strettamente crescenti, trovati {self.quantiles}.")
+        self.center_on_last_obs = bool(center_on_last_obs)
+
+        self.register_buffer(
+            "offsets",
+            torch.zeros((N_FUTURE, N_TARGETS, len(self.quantiles)), dtype=torch.float32),
+        )
+        self.register_buffer("fitted", torch.tensor(False, dtype=torch.bool))
+
+    @torch.no_grad()
+    def fit_from_loader(self, loader: Iterable[Mapping[str, Any]]) -> "ProbabilisticPersistenceModel":
+        """Stima gli offset empirici `(3, 3, Q)` dei residui sul solo `train_loader`."""
+        residual_chunks: list[np.ndarray] = []
+        for batch in loader:
+            target = batch["target"].detach().cpu().numpy().astype(np.float64)         # (B, H, C)
+            last_obs = batch["last_obs"].detach().cpu().numpy().astype(np.float64)     # (B, C)
+            target_mask = batch["target_mask"].detach().cpu().numpy().astype(bool)     # (B, H, C), True = mancante
+
+            res = target - last_obs[:, None, :]
+            invalid = target_mask | ~np.isfinite(res)
+            res = np.where(invalid, np.nan, res)
+            residual_chunks.append(res)
+
+        if not residual_chunks:
+            raise ValueError("Impossibile stimare ProbabilisticPersistenceModel su un loader vuoto.")
+
+        all_res = np.concatenate(residual_chunks, axis=0)  # (N, H, C)
+        n_steps, n_targets = all_res.shape[1], all_res.shape[2]
+        n_q = len(self.quantiles)
+
+        q_res = np.zeros((n_steps, n_targets, n_q), dtype=np.float32)
+        for h in range(n_steps):
+            for c in range(n_targets):
+                vals = all_res[:, h, c]
+                vals = vals[np.isfinite(vals)]
+                if vals.size > 0:
+                    q_res[h, c] = np.quantile(vals, self.quantiles).astype(np.float32)
+
+        if self.center_on_last_obs:
+            med_idx = min(range(n_q), key=lambda i: abs(self.quantiles[i] - 0.5))
+            q_res[:, :, med_idx] = 0.0
+            # Garantisce monotonicità q_low <= 0.0 <= q_high attorno a last_obs.
+            for i in range(med_idx):
+                q_res[:, :, i] = np.minimum(q_res[:, :, i], 0.0)
+            for i in range(med_idx + 1, n_q):
+                q_res[:, :, i] = np.maximum(q_res[:, :, i], 0.0)
+
+        q_res = np.sort(q_res, axis=-1)
+        self.offsets.copy_(torch.from_numpy(q_res).to(device=self.offsets.device, dtype=self.offsets.dtype))
+        self.fitted.fill_(True)
+        return self
+
+    def forward(self, batch: Mapping[str, Any]) -> torch.Tensor:
+        last_obs = batch["last_obs"]  # (B, C), stessa scala di batch["target"]
+        offsets = self.offsets.to(device=last_obs.device, dtype=last_obs.dtype)
+        return last_obs[:, None, :, None] + offsets[None, :, :, :]
 
 
 # =============================================================================

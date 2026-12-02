@@ -289,6 +289,17 @@ class TestCommandLine(unittest.TestCase):
             _, ckpt = load_model_from_checkpoint(Path(tmp) / "best.pt")
             self.assertEqual(ckpt["config"]["model"]["name"], "persistence")
 
+    def test_train_dummy_probabilistic_persistence_fits_and_reloads_offsets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code = cli.main(
+                ["train", "--dummy", "--model", "probabilistic_persistence", "--epochs", "2", "--output-dir", tmp]
+            )
+            self.assertEqual(code, 0)
+            model, ckpt = load_model_from_checkpoint(Path(tmp) / "best.pt")
+            self.assertEqual(ckpt["config"]["model"]["name"], "probabilistic_persistence")
+            self.assertTrue(bool(model.fitted.item()))
+            self.assertGreater(float(model.offsets.abs().sum().item()), 0.0)
+
     def test_unknown_command_is_rejected(self) -> None:
         with self.assertRaises(SystemExit):
             cli.main(["valuta"])
