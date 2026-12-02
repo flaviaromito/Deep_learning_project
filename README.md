@@ -219,8 +219,10 @@ python -m unittest discover tests
 ├── requirements.txt            # dipendenze con versioni fissate                         [fatto]
 ├── main.py                     # punto di ingresso (comando train)                       [in corso]
 ├── docs/
+│   ├── Traccia.pdf             # traccia ufficiale del progetto                          [fatto]
 │   ├── batch_contract.md       # specifica del batch e dell'interfaccia modello–pipeline [fatto]
-│   └── domain_eda.md           # studio biofisico sulla clorofilla e driver agrometeo    [fatto]
+│   ├── domain_eda.md           # studio biofisico sulla clorofilla e driver agrometeo    [fatto]
+│   └── eda_report.pdf          # report completo dell'EDA strutturale                    [fatto]
 ├── src/
 │   ├── config.py               # load_config()                                           [fatto]
 │   ├── contract.py             # costanti, tipo Batch, validatori, dummy batch           [fatto]
@@ -232,7 +234,7 @@ python -m unittest discover tests
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
 │   ├── eval.py                 # valutazione su id / ood-s / ood-t                       [da fare]
-│   └── models/                 # architetture (baseline, RNN, Transformer, ...)          [in corso]
+│   └── models/                 # architetture (baseline, RNN, Transformer)               [fatto]
 │       ├── __init__.py         # registro dei modelli e build_model(cfg)                 [fatto]
 │       ├── baselines.py        # persistenza e ResidualMLPBaseline                       [fatto]
 │       ├── rnn.py              # Modello A: EncoderDecoderGRU (BiGRU + GRU causale)      [fatto]
@@ -244,7 +246,7 @@ python -m unittest discover tests
     ├── test_dataset.py         # test su Dataset, collate_fn e DataLoader reali          [fatto]
     ├── test_losses_and_common.py  # test su loss e componenti comuni dei modelli         [fatto]
     ├── test_metrics.py         # test sulle metriche di valutazione                      [fatto]
-    ├── test_models.py          # test su baseline e build_model                          [fatto]
+    ├── test_models.py          # test su baseline, GRU, Transformer e build_model        [fatto]
     └── test_train.py           # test su training loop, checkpoint e comando train       [fatto]
 ```
 
@@ -337,10 +339,10 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 
 ## 7. Addestramento e valutazione
 
-*Da completare quando `eval.py` e `metrics.py` saranno pronti.* Struttura prevista:
+*Valutazione end-to-end (`src/eval.py` e `python main.py eval`) da completare; le metriche sono già implementate e testate in [`src/metrics.py`](src/metrics.py).* Struttura:
 
 - **Addestramento**: `python main.py train`, con parametri letti da `config.yaml` (dettagli nella sezione "Training loop" qui sotto).
-- **Valutazione**: calcolo di RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% su `id`, `ood_s` e `ood_t`, sulla scala originale.
+- **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py)): `evaluate_predictions` calcola RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% (sia complessivi sia per coppia orizzonte/indice) sulla scala originale tramite `inverse_transform_targets`; `evaluate_predictions_by_group` calcola anche la macro-media per area (utile su `ood_s` per evitare che le aree più grandi dominino).
 - **Validazione**: sottoinsieme del train separato **per area** (`val_split_by: area`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`).
 - **Riferimenti**: baseline di persistenza e modello dei docenti.
 
@@ -348,7 +350,7 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 
 Questi blocchi sono condivisi da tutte le architetture e sono già implementati e testati (`tests/test_losses_and_common.py`).
 
-- **Loss** ([`src/losses.py`](src/losses.py)): **Pinball Loss** media sui quantili 0.1, 0.5, 0.9, che esclude i target con `target_mask == True`. Si sceglie con `training.loss` in `config.yaml` tramite `build_loss(cfg)`.
+- **Loss** ([`src/losses.py`](src/losses.py)): **Pinball Loss** media sui quantili 0.1, 0.5, 0.9, che esclude i target con `target_mask == True`. Supporta una penalità opzionale di accoppiamento NDVI/GNDVI (`training.coupling_weight`, attiva solo in training; la validazione usa sempre Pinball pura). Si costruisce da `config.yaml` tramite `build_loss(cfg)`.
 - **Testa dei quantili** (`MonotonicQuantileHead` in [`src/models/common.py`](src/models/common.py)): per ogni step e indice prevede la mediana e due scarti positivi (`softplus`), quindi $\hat{q}_{0.1} \le \hat{q}_{0.5} \le \hat{q}_{0.9}$ vale sempre, senza *quantile crossing*. Supporta sia una proiezione lineare compatta sia 3 piccole teste non lineari dedicate a NDVI, GNDVI ed EVI (`head_hidden_dim`). Con `residual=True` (default) riceve `last_obs` in skip-connection (per calibrare gli scarti asimmetrici in funzione del livello attuale) e prevede la variazione rispetto a `last_obs`.
 - **Input mask-aware** (`build_step_features`): per ogni giorno affianca ai valori i flag di presenza `(~mask)` e il tempo relativo `delta_t / 30`, così il modello distingue un dato mancante (riempito con `0.0`) da un valore nella media. Il numero di feature è letto dai dati, quindi funziona anche con `drop_features` e `domain_features`.
 - **Codifica del tempo** (`ContinuousTimeEncoding`): codifica sinusoidale di `delta_t` (periodi da 4 a 1000 giorni), senza parametri appresi, valida per sequenze di qualsiasi lunghezza (anche oltre i 126 giorni di `ood_s`).
@@ -359,12 +361,12 @@ Questi blocchi sono condivisi da tutte le architetture e sono già implementati 
 Le baseline sono in [`src/models/baselines.py`](src/models/baselines.py) e si scelgono con `model.name` in `config.yaml` (test in `tests/test_models.py`).
 
 - **Persistenza** (`persistence`): prevede per tutti e 3 gli step l'ultima osservazione clear-sky (`last_obs`), con i tre quantili coincidenti. Non ha parametri ed è il riferimento minimo da battere.
-- **MLP residuo** (`residual_mlp`): per ciascuno dei 3 step costruisce un vettore di dimensione fissa con la media della history e il giorno $t_0$, la media del futuro **solo fino al giorno del target** (riassunto causale: lo step 1 non vede il meteo successivo) e il giorno del target, più la codifica dell'orizzonte `target_delta_t`. Il vettore passa in un MLP (`Linear → LayerNorm → GELU → Dropout`, 2 strati da 128 neuroni) e nella testa dei quantili con previsione residua. Le medie perdono l'ordine dei giorni: è il limite che i modelli sequenziali dovranno superare.
+- **MLP residuo** (`residual_mlp`): per ciascuno dei 3 step costruisce un vettore di dimensione fissa con la media della history e il giorno $t_0$, la media del futuro **solo fino al giorno del target** (riassunto causale: lo step 1 non vede il meteo successivo) e il giorno del target, i trend storici clear-sky (`use_trend_features`), più la codifica dell'orizzonte `target_delta_t`. Il vettore passa in un MLP (`Linear → LayerNorm → GELU → Dropout`, 2 strati da 128 neuroni) e nella testa dei quantili con previsione residua. Le medie perdono l'ordine dei giorni: è il limite che i modelli sequenziali dovranno superare.
 
 ### Modelli principali
 
 - **Modello A — Encoder–Decoder GRU** (`gru_encdec` in [`src/models/rnn.py`](src/models/rnn.py)): legge passato e futuro giorno per giorno (`BiGRU` su `history`, `GRU` causale su `future`) gestendo lunghezze variabili con `pack_padded_sequence`, e prevede i 3 quantili nei giorni `future_target_positions`.
-- **Modello B — Transformer con Cross-Attention** (`transformer` in [`src/models/transformer.py`](src/models/transformer.py)): Encoder Transformer su `history` e Decoder causale su `future` con cross-attention verso la storia passata, ingresso con gating stile TFT (`GLU`) e `key_padding_mask` nativa sui giorni di padding.
+- **Modello B — Transformer con Cross-Attention** (`transformer` in [`src/models/transformer.py`](src/models/transformer.py)): Encoder Transformer su `history` e Decoder causale su `future` con cross-attention verso la storia passata, ingresso con gating stile TFT (`GLU`, disattivabile con `use_gating: false` per ablation) e `key_padding_mask` nativa sui giorni di padding.
 
 ### Training loop
 
@@ -417,8 +419,9 @@ La persistenza non ha parametri: `train()` misura la loss una sola volta e salva
 
 - [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri.
 - [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`).
+- [ ] **Script di valutazione** (`src/eval.py` e `python main.py eval`) per generare il report completo su `id`, `ood_s` e `ood_t`.
 - [ ] **Ablation su `wind == 0` e feature di dominio**: confrontare sui modelli `mask_wind_zeros: true` vs `drop_features: ["wind"]` e l'impatto delle 10 `domain_features` ($F = 31$ vs $F = 21$).
-- [ ] **Scelta dell'architettura** e compilazione della sezione `model` di `config.yaml`.
+- [ ] **Scelta dell'architettura finale** tramite confronto sperimentale tra `residual_mlp`, `gru_encdec` e `transformer` (e relative ablation).
 - [ ] **Definizione di MASE** (scala di normalizzazione, ad esempio errore della persistenza sul train) da fissare e documentare.
 - [ ] **Versioni di Python e delle librerie**: verificare che quelle in `requirements.txt` corrispondano a quelle realmente usate dal team.
 - [ ] Scadenza della consegna e organizzazione della presentazione (12 minuti).
