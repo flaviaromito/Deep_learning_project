@@ -65,7 +65,7 @@ task:
   quantiles: [0.1, 0.5, 0.9]
 
 # -----------------------------------------------------------------------------
-# Modello (da completare quando scegliamo l'architettura)
+# Modello (selezionabile via model.name; confronto sperimentale su val e OOD)
 # -----------------------------------------------------------------------------
 model:
   name: residual_mlp          # modello da usare: persistence | residual_mlp | gru_encdec | transformer

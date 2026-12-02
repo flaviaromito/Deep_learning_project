@@ -1,13 +1,14 @@
 """Punto di ingresso del progetto.
 
 Uso:
-    python main.py train                      # addestra con config.yaml sui dati veri
-    python main.py train --dummy              # prova la pipeline con batch sintetici (senza DATA/)
+    python main.py train                                      # addestra con config.yaml sui dati veri
+    python main.py train --model gru_encdec --name gru_encdec # sceglie modello e nome da terminale
+    python main.py train --dummy                              # prova la pipeline con batch sintetici (senza DATA/)
     python main.py train --epochs 5 --name prova1
     python main.py train --config altra.yaml --output-dir runs/mio_esperimento
 
 La valutazione sugli split id / ood-s / ood-t (`python main.py eval`) verrà
-aggiunta insieme a src/eval.py e src/metrics.py.
+aggiunta insieme a src/eval.py (le metriche sono già in src/metrics.py).
 """
 
 from __future__ import annotations

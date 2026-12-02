@@ -13,7 +13,7 @@ Specifica completa in `docs/batch_contract.md`.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, TypedDict
+from typing import Any, Mapping, Sequence, TypedDict
 
 import torch
 
@@ -361,6 +361,8 @@ def make_dummy_batch(
     max_hist_len: int = 26,
     min_fut_len: int = 15,
     max_fut_len: int = 30,
+    target_col_indices: Sequence[int] | None = None,
+    add_delta_t: bool = True,
     seed: int = 42,
     device: torch.device | str = "cpu",
 ) -> Batch:
@@ -389,25 +391,36 @@ def make_dummy_batch(
     history_mask = torch.rand((batch_size, T_h, num_features), generator=gen) < 0.05
     future_mask = torch.rand((batch_size, T_f, num_features), generator=gen) < 0.05
 
-    # Se ci sono almeno 3 colonne target alla fine, simula i 3 clear-sky in history e 100% NaN in future
-    if num_features >= N_TARGETS:
-        t_slice = slice(num_features - N_TARGETS, num_features)
-        history_mask[:, :, t_slice] = True
+    # Simula i 3 passaggi clear-sky in history e 100% NaN in future sulle colonne target.
+    # Se num_features > 21 (es. F = 31 con domain_features appese in fondo), i 3 indici
+    # canonici restano alle colonne (18, 19, 20), coerentemente con VegetationDataset.
+    if target_col_indices is None:
+        if num_features > N_DEFAULT_FEATURES:
+            t_cols: tuple[int, ...] = tuple(range(N_DEFAULT_FEATURES - N_TARGETS, N_DEFAULT_FEATURES))
+        elif num_features >= N_TARGETS:
+            t_cols = tuple(range(num_features - N_TARGETS, num_features))
+        else:
+            t_cols = ()
+    else:
+        t_cols = tuple(int(i) for i in target_col_indices)
+        if any(c < 0 or c >= num_features for c in t_cols):
+            raise ValueError(f"target_col_indices {t_cols} fuori range [0, {num_features - 1}].")
+
+    if t_cols:
+        t_idx = list(t_cols)
+        history_mask[:, :, t_idx] = True
         for b in range(batch_size):
             lh = int(h_len[b].item())
             mid = lh // 2
-            history_mask[b, 0, t_slice] = False
-            history_mask[b, mid, t_slice] = False
-            history_mask[b, lh - 1, t_slice] = False
-        future_mask[:, :, t_slice] = True
+            history_mask[b, 0, t_idx] = False
+            history_mask[b, mid, t_idx] = False
+            history_mask[b, lh - 1, t_idx] = False
+        future_mask[:, :, t_idx] = True
 
     history_mask = history_mask | h_pad.unsqueeze(-1)
     future_mask = future_mask | f_pad.unsqueeze(-1)
     history = history.masked_fill(history_mask, 0.0)
     future = future.masked_fill(future_mask, 0.0)
-
-    history_delta_t = torch.where(h_pad, torch.zeros(1), (h_steps - (h_len.unsqueeze(1) - 1)).float())
-    future_delta_t = torch.where(f_pad, torch.zeros(1), (f_steps + 1).float())
 
     pos = torch.zeros((batch_size, N_FUTURE), dtype=torch.int64)
     for b in range(batch_size):
@@ -417,7 +430,14 @@ def make_dummy_batch(
         p3 = lf - 1
         pos[b] = torch.tensor([p1, p2, p3], dtype=torch.int64)
 
-    target_delta_t = (pos + 1).float()
+    if add_delta_t:
+        history_delta_t = torch.where(h_pad, torch.zeros(1), (h_steps - (h_len.unsqueeze(1) - 1)).float())
+        future_delta_t = torch.where(f_pad, torch.zeros(1), (f_steps + 1).float())
+        target_delta_t = (pos + 1).float()
+    else:
+        history_delta_t = torch.zeros((batch_size, T_h), dtype=torch.float32)
+        future_delta_t = torch.zeros((batch_size, T_f), dtype=torch.float32)
+        target_delta_t = torch.zeros((batch_size, N_FUTURE), dtype=torch.float32)
     target_raw = torch.rand((batch_size, N_FUTURE, N_TARGETS), generator=gen, dtype=torch.float32) * 0.8
     target = torch.randn((batch_size, N_FUTURE, N_TARGETS), generator=gen, dtype=torch.float32)
     target_mask = torch.zeros((batch_size, N_FUTURE, N_TARGETS), dtype=torch.bool)

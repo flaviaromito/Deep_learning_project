@@ -64,7 +64,7 @@ Ogni iterazione del `DataLoader` restituisce un dizionario `batch: dict[str, Any
 | `sample_idx` | `Tensor (B,)` | `int64` | Indice deterministico del campione nello split. | Tracciabilità / debugging |
 
 > **Nota sulla dimensione feature `F`**:
-> Di default `F = 21` (ordine canonico definito in `src.contract.FEATURE_NAMES`). Se `preprocessing.drop_features` è non vuoto (es. `["wind"]` in ablation), `F = 21 - len(drop_features)`. I modelli devono leggere dinamicamente il numero di feature dalla configurazione / metadati del dataset (o da `batch["history"].shape[-1]`), mai hardcodare `21`.
+> Le feature grezze di base sono `21` (ordine canonico definito in `src.contract.FEATURE_NAMES`). Con la configurazione completa (`preprocessing.domain_features` attivo con i 10 canali biofisici/agrometeo) le feature di dominio vengono appese in fondo, portando `F = 31` (con i 3 indici vegetativi che restano nelle posizioni `18..20`). In generale `F = 21 - len(drop_features) + len(domain_features)`. I modelli devono leggere dinamicamente il numero di feature dalla configurazione / metadati del dataset (o da `batch["history"].shape[-1]`), mai hardcodare `21`.
 
 ### Ordine Canonico delle Feature (`F = 21` di default)
 

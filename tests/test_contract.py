@@ -52,6 +52,22 @@ class TestBatchContract(unittest.TestCase):
         batch_no_wind = make_dummy_batch(batch_size=4, num_features=20, seed=456)
         validate_batch(batch_no_wind, expected_num_features=20)
 
+        # Con domain_features (F = 31) i 3 passaggi clear-sky restano alle colonne 18..20.
+        batch_dom = make_dummy_batch(batch_size=4, num_features=31, seed=789)
+        validate_batch(batch_dom, expected_num_features=31)
+        for b in range(4):
+            lh = int(batch_dom["history_len"][b].item())
+            obs_counts = (~batch_dom["history_mask"][b, :lh, 18:21]).sum(dim=0)
+            self.assertEqual(obs_counts.tolist(), [3, 3, 3])
+        self.assertTrue(batch_dom["future_mask"][:, :, 18:21].all().item())
+
+        # Con add_delta_t=False i tensori delta_t restano presenti ma azzerati.
+        batch_no_dt = make_dummy_batch(batch_size=4, num_features=31, add_delta_t=False, seed=101)
+        validate_batch(batch_no_dt, expected_num_features=31, check_delta_t_values=False)
+        self.assertTrue((batch_no_dt["history_delta_t"] == 0.0).all().item())
+        self.assertTrue((batch_no_dt["future_delta_t"] == 0.0).all().item())
+        self.assertTrue((batch_no_dt["target_delta_t"] == 0.0).all().item())
+
     def test_validate_batch_rejects_missing_key(self) -> None:
         batch = dict(make_dummy_batch(batch_size=4))
         del batch["last_obs"]

@@ -1,4 +1,4 @@
-"""Test unitari per le baseline (src/models/baselines.py) e la factory (src/models/__init__.py).
+"""Test unitari per baseline, modelli principali (GRU, Transformer) e factory `build_model` (src/models/).
 
 Tutti i test usano il dummy batch del contratto: non serve DATA/.
 Esecuzione:  python -m unittest discover tests

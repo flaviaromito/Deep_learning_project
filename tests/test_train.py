@@ -250,6 +250,16 @@ class TestTrain(unittest.TestCase):
         result = train(cfg, train_loader, val_loader, save=False, verbose=False)
         self.assertEqual(len(result.history), 2)
 
+    def test_works_with_add_delta_t_disabled(self) -> None:
+        cfg = _cfg(epochs=2)
+        cfg["preprocessing"]["add_delta_t"] = False
+        train_loader, val_loader = _loaders(cfg)
+        self.assertTrue((train_loader[0]["history_delta_t"] == 0.0).all().item())
+        self.assertTrue((train_loader[0]["target_delta_t"] == 0.0).all().item())
+        result = train(cfg, train_loader, val_loader, save=False, verbose=False)
+        self.assertEqual(len(result.history), 2)
+        self.assertTrue(torch.isfinite(torch.tensor(result.best_val_loss)))
+
     def test_does_not_modify_the_given_config(self) -> None:
         cfg = _cfg(epochs=2)
         snapshot = copy.deepcopy(cfg)

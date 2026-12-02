@@ -41,7 +41,7 @@ from torch import nn
 from src.config import PROJECT_ROOT
 from src.contract import QUANTILES, make_dummy_batch, move_batch_to_device, validate_batch
 from src.losses import PinballLoss, build_loss
-from src.models import build_model, infer_num_features
+from src.models import build_model, infer_num_features, infer_target_history_indices
 
 # Versione del formato del checkpoint: da incrementare se cambia la struttura di best.pt.
 CHECKPOINT_FORMAT_VERSION = 1
@@ -159,6 +159,7 @@ def run_epoch(
     optimizer: torch.optim.Optimizer | None = None,
     grad_clip: float | None = None,
     check_contract: bool = False,
+    check_delta_t_values: bool = True,
 ) -> float:
     """Percorre una volta il loader e restituisce la loss media.
 
@@ -174,6 +175,8 @@ def run_epoch(
             valore prima di ogni aggiornamento (protegge da picchi su batch estremi).
         check_contract: se True controlla il primo batch con `validate_batch`,
             per scoprire subito dati non conformi invece di avere errori oscuri.
+        check_delta_t_values: inoltrato a `validate_batch` (False quando
+            `preprocessing.add_delta_t: false` in ablation).
     """
     training = optimizer is not None
     model.train(training)
@@ -182,7 +185,7 @@ def run_epoch(
     total_valid = 0
     for i, batch in enumerate(loader):
         if check_contract and i == 0:
-            validate_batch(batch)
+            validate_batch(batch, check_delta_t_values=check_delta_t_values)
         batch = move_batch_to_device(batch, device)
         n_valid = int((~batch["target_mask"]).sum().item())
 
@@ -292,8 +295,28 @@ def make_dummy_loaders(
     non a ottenere un modello utile.
     """
     num_features = infer_num_features(cfg)
-    train = [make_dummy_batch(batch_size, num_features=num_features, seed=seed + i) for i in range(n_train_batches)]
-    val = [make_dummy_batch(batch_size, num_features=num_features, seed=seed + 1000 + i) for i in range(n_val_batches)]
+    target_cols = infer_target_history_indices(cfg)
+    add_delta_t = bool((cfg.get("preprocessing") or {}).get("add_delta_t", True))
+    train = [
+        make_dummy_batch(
+            batch_size,
+            num_features=num_features,
+            target_col_indices=target_cols,
+            add_delta_t=add_delta_t,
+            seed=seed + i,
+        )
+        for i in range(n_train_batches)
+    ]
+    val = [
+        make_dummy_batch(
+            batch_size,
+            num_features=num_features,
+            target_col_indices=target_cols,
+            add_delta_t=add_delta_t,
+            seed=seed + 1000 + i,
+        )
+        for i in range(n_val_batches)
+    ]
     return train, val
 
 
@@ -400,6 +423,8 @@ def train(
     epochs_without_improvement = 0
     stopped_early = False
 
+    check_delta_t = bool((cfg.get("preprocessing") or {}).get("add_delta_t", True))
+
     for epoch in range(1, epochs + 1):
         start = time.time()
         lr = optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
@@ -407,9 +432,13 @@ def train(
         # Training (eventualmente con coupling_weight > 0) e validazione (sempre Pinball pura).
         train_loss = run_epoch(
             model, train_loader, train_criterion, device,
-            optimizer=optimizer, grad_clip=grad_clip, check_contract=(epoch == 1),
+            optimizer=optimizer, grad_clip=grad_clip,
+            check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
         )
-        val_loss = run_epoch(model, val_loader, val_criterion, device, check_contract=(epoch == 1))
+        val_loss = run_epoch(
+            model, val_loader, val_criterion, device,
+            check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
+        )
 
         # Salviamo il modello solo se la validazione migliora (early stopping + miglior epoca).
         if val_loss < best_val:
