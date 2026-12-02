@@ -176,7 +176,7 @@ class TestCli(unittest.TestCase):
             ["eval", "runs/a/best.pt", "runs/b/best.pt", "--splits", "id", "ood_s", "--device", "cpu", "--no-mase"]
         )
         self.assertEqual(args.command, "eval")
-        self.assertEqual([str(p) for p in args.checkpoints], ["runs/a/best.pt", "runs/b/best.pt"])
+        self.assertEqual([p.as_posix() for p in args.checkpoints], ["runs/a/best.pt", "runs/b/best.pt"])
         self.assertEqual(args.splits, ["id", "ood_s"])
         self.assertTrue(args.no_mase)
 
