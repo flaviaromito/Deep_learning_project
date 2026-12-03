@@ -1110,7 +1110,8 @@ def make_train_val_split(
         cfg = load_config()
 
     data_cfg = cfg["data"]
-    seed = int(cfg.get("seed", 42))
+    raw_val_seed = data_cfg.get("val_split_seed")
+    seed = int(raw_val_seed) if raw_val_seed is not None else int(cfg.get("seed", 42))
     val_fraction = float(data_cfg.get("val_fraction", 0.15))
     val_split_by = str(data_cfg.get("val_split_by", "area")).lower()
     val_balance_climate = bool(data_cfg.get("val_balance_climate", True))

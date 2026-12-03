@@ -97,6 +97,7 @@ Si addestra **una sola volta** e poi si misura quanto il modello generalizza nel
 | *hidden* | Valutazione finale | Tenuto dai docenti, mai rilasciato | – | – | – |
 
 > ℹ️ **Nota sugli split**: i numeri riportati nella traccia per il `train` (55.338 campioni, 2017–2019) contengono un **refuso confermato**. Vanno utilizzati **tutti i dati presenti nei vari split** in `DATA/` così come forniti (104.699 campioni per `train`, 3.336 per `id`, 25.576 per `ood-s`, 6.511 per `ood-t`), senza applicare filtri temporali o sottocampionamenti.
+> Inoltre, poiché il `train` si estende fino al `30/05/2020`, `1.378` finestre su `3.336` (`41.3%`) di `id` hanno `history_end <= 2020-05-30` (e `171` condividono la coppia `(area, history_end)`), pur provenendo da minicubi/CSV completamente disgiunti (`0` file `.csv` in comune): `id` valuta quindi la generalizzazione su parcelle vicine a quelle di training, mentre **`ood_t`** (`2021–2022`) rappresenta il test temporale rigorosamente pulito e **`ood_s`** il test spaziale su regioni inedite.
 
 Regole:
 - Si addestra **solo sullo split `train`**.
@@ -166,10 +167,10 @@ Tutti gli iperparametri e i percorsi del progetto sono centralizzati nel file [`
 ### Sezioni principali di `config.yaml`
 
 - **`seed`**: seme per la riproducibilità degli esperimenti.
-- **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), frazione e criterio di validazione (`val_fraction`, `val_split_by`, `val_balance_climate`), `num_workers`.
+- **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), frazione e criterio di validazione (`val_fraction`, `val_split_by`, `val_balance_climate`, `val_split_seed` per mantenere fissa la partizione geografica anche nei run multi-seed), `num_workers`.
 - **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features`, `add_delta_t`, `mask_wind_zeros` (mascheramento degli zeri anomali del vento) e `domain_features` (10 feature biofisiche della clorofilla e agrometeo derivate). Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5, e lo studio fisico è in [`docs/domain_eda.md`](docs/domain_eda.md).
 - **`task`**: vincoli fissati dalla traccia (`targets`, `n_past`, `n_future`, `quantiles`) — **da non modificare**.
-- **`model`**: modello da usare (`name`: `persistence`, `residual_mlp`, `gru_encdec` oppure `transformer`) e parametri di ciascun modello nel blocco `params.<nome>`. Viene letto solo il blocco del modello scelto, quindi per cambiare modello basta cambiare `name`.
+- **`model`**: modello da usare (`name`: `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec` oppure `transformer`) e parametri di ciascun modello nel blocco `params.<nome>` (tra cui `condition_on_last_obs` per controllare la skip-connection di `last_obs` sulla testa indipendentemente da `residual`). Viene letto solo il blocco del modello scelto, quindi per cambiare modello basta cambiare `name`.
 - **`training`**: epoche, `batch_size`, `learning_rate`, `weight_decay`, `optimizer` (`adam`, `adamw`, `sgd`), `scheduler` (`cosine`, `plateau`, `none`, con `plateau_factor` e `plateau_patience` per `plateau`), `gradient_clip`, `early_stopping_patience` (con `null` si disattivano clipping ed early stopping), `loss` (default `pinball`), `coupling_weight` (penalità opzionale su NDVI/GNDVI solo in training; la validazione usa sempre Pinball pura; default `0.0` = spenta) e `device` (`auto` = `cuda → mps → cpu`, `cpu`, `cuda`, `mps`).
 - **`output`**: cartella di salvataggio (`dir`) e nome dell'esperimento (`experiment_name`).
 
@@ -217,7 +218,7 @@ python -m unittest discover tests
 .
 ├── config.yaml                 # configurazione unica (iperparametri e percorsi)         [fatto]
 ├── requirements.txt            # dipendenze con versioni fissate                         [fatto]
-├── main.py                     # punto di ingresso (comando train)                       [in corso]
+├── main.py                     # punto di ingresso (comandi train ed eval)               [fatto]
 ├── docs/
 │   ├── Traccia.pdf             # traccia ufficiale del progetto                          [fatto]
 │   ├── batch_contract.md       # specifica del batch e dell'interfaccia modello–pipeline [fatto]
@@ -233,10 +234,10 @@ python -m unittest discover tests
 │   ├── metrics.py              # RMSE, MAE, WMAPE, MASE, CRPS, pinball, coverage         [fatto]
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
-│   ├── eval.py                 # valutazione su id / ood-s / ood-t                       [da fare]
+│   ├── eval.py                 # valutazione, CQR post-hoc su val, ensemble e summary     [fatto]
 │   └── models/                 # architetture (baseline, RNN, Transformer)               [fatto]
 │       ├── __init__.py         # registro dei modelli e build_model(cfg)                 [fatto]
-│       ├── baselines.py        # persistenza e ResidualMLPBaseline                       [fatto]
+│       ├── baselines.py        # persistenza, persistenza probabilistica e ResidualMLP   [fatto]
 │       ├── rnn.py              # Modello A: EncoderDecoderGRU (BiGRU + GRU causale)      [fatto]
 │       ├── transformer.py      # Modello B: CrossAttentionForecaster (Transformer)         [fatto]
 │       └── common.py           # testa dei quantili, input mask-aware, codifica tempo    [fatto]
@@ -246,6 +247,7 @@ python -m unittest discover tests
     ├── test_dataset.py         # test su Dataset, collate_fn e DataLoader reali          [fatto]
     ├── test_losses_and_common.py  # test su loss e componenti comuni dei modelli         [fatto]
     ├── test_metrics.py         # test sulle metriche di valutazione                      [fatto]
+    ├── test_eval.py            # test su eval, CQR, ensemble e salvataggio predizioni    [fatto]
     ├── test_models.py          # test su baseline, GRU, Transformer e build_model        [fatto]
     └── test_train.py           # test su training loop, checkpoint e comando train       [fatto]
 ```
@@ -339,19 +341,19 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 
 ## 7. Addestramento e valutazione
 
-*Valutazione end-to-end (`src/eval.py` e `python main.py eval`) da completare; le metriche sono già implementate e testate in [`src/metrics.py`](src/metrics.py).* Struttura:
+La pipeline di addestramento ([`src/train.py`](src/train.py)) e valutazione ([`src/eval.py`](src/eval.py)) è completamente operativa end-to-end tramite [`main.py`](main.py):
 
 - **Addestramento**: `python main.py train`, con parametri letti da `config.yaml` (dettagli nella sezione "Training loop" qui sotto).
-- **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py)): `evaluate_predictions` calcola RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% (sia complessivi sia per coppia orizzonte/indice) sulla scala originale (de-normalizzando le predizioni `(B, 3, 3, 3)` sull'asse target tramite `ArcsinhScaler.inverse_transform_predictions` in [`src/preprocessing.py`](src/preprocessing.py)); `evaluate_predictions_by_group` calcola anche la macro-media per area (utile su `ood_s` per evitare che le aree più grandi dominino).
-- **Validazione**: sottoinsieme del train separato **per area** (`val_split_by: area`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`).
-- **Riferimenti**: baseline di persistenza e modello dei docenti.
+- **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py), [`src/eval.py`](src/eval.py)): `evaluate_predictions` calcola RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% (sia complessivi sia per coppia orizzonte/indice) sulla scala originale (de-normalizzando le predizioni `(B, 3, 3, 3)` sull'asse target tramite `ArcsinhScaler.inverse_transform_predictions` in [`src/preprocessing.py`](src/preprocessing.py)); `evaluate_predictions_by_group` calcola anche la macro-media per area (utile su `ood_s` per evitare che le aree più grandi dominino).
+- **Validazione**: sottoinsieme del train separato **per area** (`val_split_by: area`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`, con seme di split fissato da `data.val_split_seed`).
+- **Riferimenti**: persistenza deterministica (`persistence`), persistenza probabilistica (`probabilistic_persistence`) e modello dei docenti.
 
 ### Loss e componenti comuni dei modelli
 
 Questi blocchi sono condivisi da tutte le architetture e sono già implementati e testati (`tests/test_losses_and_common.py`).
 
 - **Loss** ([`src/losses.py`](src/losses.py)): **Pinball Loss** media sui quantili 0.1, 0.5, 0.9, che esclude i target con `target_mask == True`. Supporta una penalità opzionale di accoppiamento NDVI/GNDVI (`training.coupling_weight`, attiva solo in training; la validazione usa sempre Pinball pura). Si costruisce da `config.yaml` tramite `build_loss(cfg)`.
-- **Testa dei quantili** (`MonotonicQuantileHead` in [`src/models/common.py`](src/models/common.py)): per ogni step e indice prevede la mediana e due scarti positivi (`softplus`), quindi $\hat{q}_{0.1} \le \hat{q}_{0.5} \le \hat{q}_{0.9}$ vale sempre, senza *quantile crossing*. Supporta sia una proiezione lineare compatta sia 3 piccole teste non lineari dedicate a NDVI, GNDVI ed EVI (`head_hidden_dim`). Con `residual=True` (default) riceve `last_obs` in skip-connection (per calibrare gli scarti asimmetrici in funzione del livello attuale) e prevede la variazione rispetto a `last_obs`.
+- **Testa dei quantili** (`MonotonicQuantileHead` in [`src/models/common.py`](src/models/common.py)): per ogni step e indice prevede la mediana e due scarti positivi (`softplus`), quindi $\hat{q}_{0.1} \le \hat{q}_{0.5} \le \hat{q}_{0.9}$ vale sempre, senza *quantile crossing*. Supporta sia una proiezione lineare compatta sia 3 piccole teste non lineari dedicate a NDVI, GNDVI ed EVI (`head_hidden_dim`). Con `residual=True` (default) prevede la variazione rispetto a `last_obs`; tramite il parametro `condition_on_last_obs` è possibile mantenere `last_obs` in skip-connection in ingresso alla testa anche quando `residual=False`.
 - **Input mask-aware** (`build_step_features`): per ogni giorno affianca ai valori i flag di presenza `(~mask)` e il tempo relativo `delta_t / 30`, così il modello distingue un dato mancante (riempito con `0.0`) da un valore nella media. Il numero di feature è letto dai dati, quindi funziona anche con `drop_features` e `domain_features`.
 - **Codifica del tempo** (`ContinuousTimeEncoding`): codifica sinusoidale di `delta_t` (periodi da 4 a 1000 giorni), senza parametri appresi, valida per sequenze di qualsiasi lunghezza (anche oltre i 126 giorni di `ood_s`).
 - **Trend storici clear-sky** (`extract_clear_sky_trends`): estrae dai 3 passaggi clear-sky di `history` le variazioni ($\Delta I$) e le velocità di crescita/decadimento ($\Delta I / \Delta t$) di NDVI, GNDVI ed EVI (per un'ablation completamente priva di pendenze, disattivare sia `use_trend_features: false` sia `*_slope_clear_sky` in `domain_features`).
@@ -360,7 +362,8 @@ Questi blocchi sono condivisi da tutte le architetture e sono già implementati 
 
 Le baseline sono in [`src/models/baselines.py`](src/models/baselines.py) e si scelgono con `model.name` in `config.yaml` (test in `tests/test_models.py`).
 
-- **Persistenza** (`persistence`): prevede per tutti e 3 gli step l'ultima osservazione clear-sky (`last_obs`), con i tre quantili coincidenti. Non ha parametri ed è il riferimento minimo da battere.
+- **Persistenza deterministica** (`persistence`): prevede per tutti e 3 gli step l'ultima osservazione clear-sky (`last_obs`), con i tre quantili coincidenti. Non ha parametri ed è il riferimento minimo per le metriche puntuali (copertura 80% = 0%).
+- **Persistenza probabilistica** (`probabilistic_persistence`): 0 parametri addestrabili via gradiente; stima sul solo `train_loader` i quantili empirici `(0.1, 0.5, 0.9)` dei residui `target - last_obs` nello spazio del target e li somma a `last_obs` in inferenza (`offsets` salvati come buffer nel checkpoint `best.pt`). È il riferimento onesto per le metriche di incertezza (Pinball, CRPS e copertura 80%).
 - **MLP residuo** (`residual_mlp`): per ciascuno dei 3 step costruisce un vettore di dimensione fissa con la media della history e il giorno $t_0$, la media del futuro **solo fino al giorno del target** (riassunto causale: lo step 1 non vede il meteo successivo) e il giorno del target, i trend storici clear-sky (`use_trend_features`), più la codifica dell'orizzonte `target_delta_t`. Il vettore passa in un MLP (`Linear → LayerNorm → GELU → Dropout`, 2 strati da 128 neuroni) e nella testa dei quantili con previsione residua. Le medie perdono l'ordine dei giorni: è il limite che i modelli sequenziali dovranno superare.
 
 ### Modelli principali
@@ -375,6 +378,7 @@ Il ciclo di addestramento è in [`src/train.py`](src/train.py) e si lancia da [`
 ```bash
 python main.py train                                         # addestra il modello di config.yaml sui dati veri
 python main.py train --model gru_encdec --name gru_encdec    # sceglie il modello e il nome da terminale
+python main.py train --seed 43 --name residual_mlp_s43       # override del seed (partizione val fissa su val_split_seed)
 python main.py train --dummy                                 # prova la pipeline con batch sintetici (senza DATA/)
 python main.py train --epochs 5 --name prova                 # override di epoche e nome dell'esperimento
 python main.py train --output-dir runs/mio                   # cartella esatta degli output
@@ -405,23 +409,66 @@ model, ckpt = load_model_from_checkpoint("runs/default/best.pt", device="cpu")
 preds = model(batch)   # (B, 3, 3, 3) = (batch, step, indice, quantile), quantili ordinati
 ```
 
-La persistenza non ha parametri: `train()` misura la loss una sola volta e salva comunque `best.pt`, così la valutazione tratta tutti i modelli allo stesso modo.
+La `probabilistic_persistence` e la `persistence` non hanno parametri ottimizzati a gradiente: `train()` esegue una sola passata (`fit_from_loader` sul solo train per `probabilistic_persistence`) e salva comunque `best.pt`, così la valutazione tratta tutti i modelli allo stesso modo.
+
+### Valutazione, Calibrazione CQR ed Ensemble
+
+Il modulo [`src/eval.py`](src/eval.py) carica i checkpoint (`load_model_from_checkpoint`), riusa lo stesso preprocessing e scaler del train, riporta le predizioni sulla scala originale e salva i report JSON (`eval/metrics.json`) più le tabelle comparative (`summary.csv`, `summary.md`). La scala della **MASE** è fissata al MAE della persistenza sull'intero split `train` (`NDVI = 0.0610`, `GNDVI = 0.0498`, `EVI = 0.0557`, salvata in `runs/mase_scale_train.json`).
+
+```bash
+python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/residual_mlp_f31/best.pt runs/gru_encdec_f31/best.pt runs/transformer_f31/best.pt
+python main.py eval runs/*/best.pt --splits val id ood_s ood_t --save-preds --calibrate-cqr
+python main.py eval runs/residual_mlp_f31/best.pt runs/transformer_f31/best.pt runs/gru_encdec_f31/best.pt --ensemble --calibrate-cqr --save-preds
+```
+
+Opzioni principali di `main.py eval`:
+- `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw` e `target_delta_t` (pronti per analisi errori ed ensemble).
+- `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (correzione a campione finito, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
+- `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$).
 
 ---
 
 ## 8. Risultati
 
-*Da completare.* Verrà inserita una tabella con le metriche per ogni split (`id`, `ood_s`, `ood_t`), per indice e per modello, confrontate con la baseline di persistenza.
+### Confronto iniziale sui modelli di default (`seed=42`, `F=31`, da `runs/eval_summary/summary.md`)
+
+| Esperimento | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |
+|---|---|---|---|---|---|---|---|---|
+| `persistence` | `id` | 0.1178 | 0.0693 | 0.1549 | 1.249 | 0.0346 | 0.0693 | 0.000 |
+| `persistence` | `ood_s` | 0.1510 | 0.0920 | 0.1990 | 1.659 | 0.0460 | 0.0920 | 0.000 |
+| `persistence` | `ood_t` | 0.1222 | 0.0729 | 0.1641 | 1.315 | 0.0365 | 0.0729 | 0.000 |
+| `probabilistic_persistence` | `id` | 0.1181 | 0.0692 | 0.1548 | 1.247 | 0.0256 | 0.0510 | 0.738 |
+| `probabilistic_persistence` | `ood_s` | 0.1513 | 0.0920 | 0.1990 | 1.660 | 0.0344 | 0.0691 | 0.665 |
+| `probabilistic_persistence` | `ood_t` | 0.1225 | 0.0728 | 0.1639 | 1.314 | 0.0269 | 0.0538 | 0.728 |
+| `residual_mlp_f31` | `id` | 0.0838 | 0.0506 | 0.1133 | 0.912 | 0.0169 | 0.0341 | 0.742 |
+| `residual_mlp_f31` | `ood_s` | 0.1106 | 0.0670 | 0.1449 | 1.207 | 0.0225 | 0.0453 | 0.729 |
+| `residual_mlp_f31` | `ood_t` | 0.0927 | 0.0549 | 0.1235 | 0.989 | 0.0185 | 0.0374 | 0.723 |
+| `gru_encdec_f31` | `id` | 0.0866 | 0.0518 | 0.1158 | 0.933 | 0.0176 | 0.0355 | 0.721 |
+| `gru_encdec_f31` | `ood_s` | 0.1114 | 0.0684 | 0.1480 | 1.233 | 0.0234 | 0.0472 | 0.684 |
+| `gru_encdec_f31` | `ood_t` | 0.0921 | 0.0552 | 0.1242 | 0.995 | 0.0188 | 0.0381 | 0.704 |
+| `transformer_f31` | `id` | 0.0842 | 0.0502 | 0.1122 | 0.903 | 0.0167 | 0.0338 | 0.735 |
+| `transformer_f31` | `ood_s` | 0.1106 | 0.0670 | 0.1449 | 1.206 | 0.0225 | 0.0455 | 0.707 |
+| `transformer_f31` | `ood_t` | 0.0914 | 0.0545 | 0.1226 | 0.982 | 0.0183 | 0.0369 | 0.719 |
+
+*Nota su MASE > 1 in `ood_s`*: la scala è il MAE della persistenza sul `train` (`0.0555` complessivo); su `ood_s` la persistenza stessa ha `MASE = 1.659`, quindi `MASE ≈ 1.21` corrisponde a una riduzione del **~27% del MAE** rispetto alla persistenza su `ood_s` (e ~25–27% su `id`/`ood_t`, ~35% sulla Pinball Loss rispetto a `probabilistic_persistence`).
+
+### Sintesi delle prime ablation (`runs/eval_summary_ablations/summary.md`, singolo seed `42`)
+
+- **Effetto `wind` (confermato su `val` e spiegato nei dati)**: `residual_mlp_drop_wind` migliora la `val_loss` (`0.06275` vs `0.06328`). Oltre al covariate shift del flag `~mask` su `history` (32/84 aree con `wind == 0.0` nel `train`), la verifica su `DATA/` mostra che in `future` il rumore aggiunto rende `wind == 0.0` lo `0.00%` ma porta `wind < 0.0` al `26.19%` nel `train`, amplificato dalle statistiche del solo vento positivo.
+- **Overfitting della GRU (`gru_encdec_f31`)**: con `hidden_dim: 96` (434k parametri) raggiunge il minimo su `val` già a epoca 15 (`train 0.05683` vs `val 0.06332`) e diverge fino a epoca 25 (`train 0.05219` vs `val 0.06531`).
+- **Differenze `f31` vs `f21`, `no_gating`, `no_residual`**: oscillazioni nell'ordine di `0.5%–2%` su un singolo seed (`f21` mantiene comunque attive le 24 feature interne di trend). La decisione sui default definitivi richiede la stima della deviazione standard tra più seed su `val` (senza *test-set peeking*).
+- **Diagnostica CQR ed Ensemble sui checkpoint esistenti**: stimando CQR solo su `val`, la copertura sale a `0.800` su `val` e migliora di `+2–3` punti sui modelli base (`id ~0.764`, `ood_t ~0.746`, `ood_s ~0.732–0.748`), ma non raggiunge l'80% sui test a causa dello shift tra `val` (`dt3` medio `19.0` gg, MAE persistenza `0.0538`) e i test (`dt3 = 22.7–26.0` gg, MAE persistenza `0.0693–0.0920`). L'ensemble quantile-per-quantile (`MLP + Transformer + GRU`) riduce invece MAE/CRPS di `~3–5%` migliorando anche la copertura su tutti gli split.
 
 ---
 
 ## 9. Punti aperti
 
-- [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri.
-- [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`).
-- [ ] **Script di valutazione** (`src/eval.py` e `python main.py eval`) per generare il report completo su `id`, `ood_s` e `ood_t`.
-- [ ] **Ablation su `wind == 0` e feature di dominio**: confrontare sui modelli `mask_wind_zeros: true` vs `drop_features: ["wind"]` e l'impatto delle 10 `domain_features` ($F = 31$ vs $F = 21$).
-- [ ] **Scelta dell'architettura finale** tramite confronto sperimentale tra `residual_mlp`, `gru_encdec` e `transformer` (e relative ablation).
-- [ ] **Definizione di MASE** (scala di normalizzazione, ad esempio errore della persistenza sul train) da fissare e documentare.
-- [ ] **Versioni di Python e delle librerie**: verificare che quelle in `requirements.txt` corrispondano a quelle realmente usate dal team.
-- [ ] Scadenza della consegna e organizzazione della presentazione (12 minuti).
+- [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri (dichiarando nella relazione l'overlap temporale `train`–`id` fino al `30/05/2020`).
+- [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`, con `val_split_seed` indipendente dal seed di training).
+- [x] **Script di valutazione, CQR ed Ensemble** (`src/eval.py` e `python main.py eval`): report completo su `val` / `id` / `ood_s` / `ood_t`, baseline `probabilistic_persistence`, salvataggio predizioni, CQR su `val` e ensemble dei quantili.
+- [x] **Definizione di MASE** fissata sul MAE della persistenza sull'intero `train` (`runs/mase_scale_train.json`: NDVI `0.0610`, GNDVI `0.0498`, EVI `0.0557`).
+- [x] **Versioni di Python e delle librerie**: verificate coerenti tra `requirements.txt` e `.venv` (Python `3.14.0`, `torch==2.15.0`, `numpy==2.5.5`, `pandas==3.1.1`, `scipy==1.18.1`, `scikit-learn==1.9.1`, `matplotlib==3.11.2`, `seaborn==0.13.2`, `tqdm==4.70.1`, `pyyaml==6.0.3`).
+- [ ] **Misura del rumore multi-seed su `val`** (3–5 seed su `residual_mlp`) per avere una soglia statistica prima di cambiare i default.
+- [ ] **Validazione su `val` (un intervento alla volta)**: rimozione `wind` (`drop_features: ["wind"]`, `mask_wind_zeros: false`), GRU ridimensionata (`hidden_dim: 64`, `dropout: 0.25`) e confronto pulito `residual: false + condition_on_last_obs: true`.
+- [ ] **Ablation mancanti** (su MLP multi-seed): `use_future_meteo: false`, zero pendenze (`use_trend_features: false` + `domain_features: []`), `add_delta_t: false` e `coupling_weight: 0.1`.
+- [ ] **Valutazione finale unificata** (modelli finali + baseline + CQR + ensemble) e **error analysis per regime e indice** per relazione e slide (12 minuti).

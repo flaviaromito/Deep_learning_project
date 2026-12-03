@@ -200,6 +200,25 @@ class TestMonotonicQuantileHead(unittest.TestCase):
         spread_low_2 = p_high[..., 1] - p_high[..., 0]
         self.assertFalse(torch.allclose(spread_low_1, spread_low_2))
 
+    def test_non_residual_with_condition_on_last_obs(self) -> None:
+        torch.manual_seed(0)
+        head = MonotonicQuantileHead(
+            in_features=16, residual=False, condition_on_last_obs=True, head_hidden_dim=12
+        )
+        x = torch.randn(4, 3, 16)
+        # A pesi finali nulli (init), q0.5 = 0 anche se last_obs != 0.
+        preds_init = head(x, torch.full((4, 3), 0.7))
+        torch.testing.assert_close(preds_init[..., 1], torch.zeros(4, 3, 3))
+
+        for sub_head in head.target_heads:
+            torch.nn.init.normal_(sub_head[-1].weight, std=0.2)
+        p_low = head(x, torch.full((4, 3), -1.0))
+        p_high = head(x, torch.full((4, 3), 1.5))
+        validate_predictions(p_low, batch_size=4, require_monotonic_quantiles=True)
+        validate_predictions(p_high, batch_size=4, require_monotonic_quantiles=True)
+        self.assertFalse(torch.allclose(p_low[..., 1], p_high[..., 1]))
+        self.assertFalse(torch.allclose(p_low[..., 1] - p_low[..., 0], p_high[..., 1] - p_high[..., 0]))
+
 
 class TestStepFeaturesAndTimeEncoding(unittest.TestCase):
     """Input mask-aware e codifica temporale su feature variabili e sequenze lunghe."""

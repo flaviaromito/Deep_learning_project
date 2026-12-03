@@ -18,19 +18,29 @@ import torch
 
 import main as cli
 from src.config import load_config
-from src.contract import make_dummy_batch
+from src.contract import FEATURE_NAMES, N_DEFAULT_FEATURES, N_FUTURE, N_TARGETS, TARGET_NAMES, make_dummy_batch
+from src.dataset import build_dataloaders
 from src.eval import (
+    PredictionSet,
+    apply_cqr_offsets,
+    combine_ensemble_predictions,
     evaluate_split,
+    fit_cqr_offsets,
+    load_predictions_npz,
     persistence_mae_per_target,
     predict,
+    run_evaluation,
+    save_predictions_npz,
     summary_markdown,
     summary_rows,
     to_original_scale,
     write_report,
     write_summary,
 )
+from src.metrics import coverage
 from src.models import build_model, infer_num_features
 from src.preprocessing import ArcsinhScaler
+from src.train import train
 
 
 def _cfg(model_name: str = "residual_mlp") -> dict:
@@ -184,6 +194,200 @@ class TestCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileNotFoundError):
                 cli.main(["eval", str(Path(tmp) / "missing.pt"), "--no-mase"])
+
+    def test_eval_parser_accepts_cqr_ensemble_and_save_preds(self) -> None:
+        args = cli._build_parser().parse_args(
+            [
+                "eval",
+                "runs/a/best.pt",
+                "runs/b/best.pt",
+                "--save-preds",
+                "--calibrate-cqr",
+                "--ensemble",
+                "--ensemble-members",
+                "runs/a/best.pt",
+                "runs/b/best.pt",
+                "--ensemble-name",
+                "ens_ab",
+            ]
+        )
+        self.assertTrue(args.save_preds)
+        self.assertTrue(args.calibrate_cqr)
+        self.assertTrue(args.ensemble)
+        self.assertEqual([p.as_posix() for p in args.ensemble_members], ["runs/a/best.pt", "runs/b/best.pt"])
+        self.assertEqual(args.ensemble_name, "ens_ab")
+
+
+class TestCqrEnsembleAndSavePreds(unittest.TestCase):
+    def test_fit_and_apply_cqr_offsets(self) -> None:
+        rng = np.random.default_rng(7)
+        target = rng.normal(loc=0.4, scale=0.2, size=(200, 3, 3))
+        # Intervalli volutamente troppo stretti (+-0.05) -> copertura molto sotto 80%.
+        preds = np.stack([target - 0.05, np.full_like(target, 0.4), target + 0.05], axis=-1)
+        preds[..., 0] = preds[..., 1] - 0.05
+        preds[..., 2] = preds[..., 1] + 0.05
+        mask = np.zeros_like(target, dtype=bool)
+        mask[::10, 0, 0] = True
+
+        offsets = fit_cqr_offsets(preds, target, mask)
+        self.assertEqual(offsets.shape, (3, 3))
+        self.assertTrue(np.all(offsets >= 0.0))
+
+        calibrated = apply_cqr_offsets(preds, offsets)
+        np.testing.assert_array_equal(calibrated[..., 1], preds[..., 1])  # mediana invariata
+        self.assertTrue(np.all(np.diff(calibrated, axis=-1) >= 0.0))
+        self.assertGreaterEqual(coverage(calibrated, target, mask), 0.80)
+
+        # Con intervalli già larghi (100% copertura) e allow_shrink=False, offset == 0.
+        wide = np.stack([target - 2.0, target, target + 2.0], axis=-1)
+        offsets_wide = fit_cqr_offsets(wide, target, mask, allow_shrink=False)
+        np.testing.assert_array_equal(offsets_wide, np.zeros((3, 3)))
+
+    def test_combine_ensemble_predictions_preserves_monotonicity(self) -> None:
+        rng = np.random.default_rng(11)
+        med1 = rng.uniform(0.1, 0.7, size=(12, 3, 3))
+        med2 = rng.uniform(0.1, 0.7, size=(12, 3, 3))
+        p1 = np.stack([med1 - 0.1, med1, med1 + 0.15], axis=-1)
+        p2 = np.stack([med2 - 0.2, med2, med2 + 0.05], axis=-1)
+
+        ens = combine_ensemble_predictions([p1, p2])
+        np.testing.assert_allclose(ens, 0.5 * (p1 + p2))
+        self.assertTrue(np.all(np.diff(ens, axis=-1) >= 0.0))
+
+        ens_w = combine_ensemble_predictions([p1, p2], weights=[0.25, 0.75])
+        np.testing.assert_allclose(ens_w, 0.25 * p1 + 0.75 * p2)
+
+        with self.assertRaises(ValueError):
+            combine_ensemble_predictions([p1])
+        with self.assertRaises(ValueError):
+            combine_ensemble_predictions([p1, p2[:, :2]])
+
+    def test_save_and_load_predictions_npz(self) -> None:
+        rng = np.random.default_rng(19)
+        preds_raw = rng.uniform(0.0, 0.8, size=(6, 3, 3, 3))
+        ps = PredictionSet(
+            preds=preds_raw,
+            target_raw=rng.uniform(0.0, 0.8, size=(6, 3, 3)),
+            target_mask=np.zeros((6, 3, 3), dtype=bool),
+            areas=["A1"] * 6,
+            climates=["Csa"] * 6,
+            sample_idx=np.arange(6, dtype=np.int64),
+            last_obs=rng.uniform(0.0, 0.8, size=(6, 3)),
+            target_delta_t=np.tile(np.array([[5.0, 10.0, 15.0]]), (6, 1)),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = save_predictions_npz(Path(tmp) / "preds.npz", preds_raw, ps, last_obs_raw=ps.last_obs)
+            loaded = load_predictions_npz(path)
+            np.testing.assert_allclose(loaded["preds_raw"], preds_raw.astype(np.float32))
+            np.testing.assert_array_equal(loaded["areas"], np.array(["A1"] * 6))
+            np.testing.assert_array_equal(loaded["sample_idx"], np.arange(6, dtype=np.int64))
+            np.testing.assert_allclose(loaded["last_obs_raw"], ps.last_obs.astype(np.float32))
+
+    def test_run_evaluation_end_to_end_save_preds_cqr_and_ensemble(self) -> None:
+        rng = np.random.default_rng(5)
+
+        def write_area(dir_path: Path, area_name: str, n: int) -> None:
+            h_arr = np.empty(n, dtype=object)
+            hm_arr = np.empty(n, dtype=object)
+            f_arr = np.empty(n, dtype=object)
+            fm_arr = np.empty(n, dtype=object)
+            targets = rng.uniform(0.1, 0.8, size=(n, N_FUTURE, N_TARGETS)).astype(np.float32)
+            target_masks = np.zeros((n, N_FUTURE, N_TARGETS), dtype=bool)
+            positions = np.empty((n, N_FUTURE), dtype=np.int64)
+            climates = np.array(["Csa"] * n)
+            for i in range(n):
+                lh, lf = 12, 16
+                h = rng.normal(1.0, 0.5, size=(lh, N_DEFAULT_FEATURES)).astype(np.float32)
+                hm = np.zeros((lh, N_DEFAULT_FEATURES), dtype=bool)
+                hm[:, 18:21] = True
+                hm[[0, 5, lh - 1], 18:21] = False
+                h[[0, 5, lh - 1], 18:21] = rng.uniform(0.1, 0.8, size=(3, 3)).astype(np.float32)
+                h[hm] = np.nan
+                f = rng.normal(1.0, 0.5, size=(lf, N_DEFAULT_FEATURES)).astype(np.float32)
+                fm = np.zeros((lf, N_DEFAULT_FEATURES), dtype=bool)
+                fm[:, 18:21] = True
+                f[fm] = np.nan
+                positions[i] = [4, 9, 15]
+                h_arr[i], hm_arr[i], f_arr[i], fm_arr[i] = h, hm, f, fm
+            np.savez(
+                dir_path / f"{area_name}.npz",
+                history=h_arr, history_mask=hm_arr, future=f_arr, future_mask=fm_arr,
+                target=targets, target_mask=target_masks, future_target_positions=positions, climate=climates,
+            )
+            meta = {
+                "area": area_name,
+                "feature_names": list(FEATURE_NAMES),
+                "target_names": list(TARGET_NAMES),
+                "metadata_records": [{"area": area_name, "climate": "Csa"} for _ in range(n)],
+            }
+            (dir_path / f"{area_name}.json").write_text(json.dumps(meta), encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tr_dir = root / "DATA" / "train_multi_output_clear_sky"
+            id_dir = root / "DATA" / "val_chopped_multi_output_clear_sky"
+            tr_dir.mkdir(parents=True)
+            id_dir.mkdir(parents=True)
+            write_area(tr_dir, "A1", 10)
+            write_area(tr_dir, "A2", 10)
+            write_area(id_dir, "A3", 8)
+            scaler_payload = {
+                "mode": "standardization_arcsinh",
+                "eps": 1e-5,
+                "mean": [0.0] * N_DEFAULT_FEATURES,
+                "var": [1.0] * N_DEFAULT_FEATURES,
+                "target_mean": [0.4, 0.45, 0.3],
+                "target_var": [0.03, 0.02, 0.02],
+            }
+            (tr_dir / "scaler.json").write_text(json.dumps(scaler_payload), encoding="utf-8")
+
+            cfg = copy.deepcopy(load_config())
+            cfg["data"]["root"] = "DATA"
+            cfg["data"]["splits"] = {"train": "train_multi_output_clear_sky", "id": "val_chopped_multi_output_clear_sky"}
+            cfg["data"]["scaler_file"] = "train_multi_output_clear_sky/scaler.json"
+            cfg["data"]["val_fraction"] = 0.5
+            cfg["preprocessing"]["mask_wind_zeros"] = False
+            cfg["preprocessing"]["domain_features"] = []
+            cfg["training"]["epochs"] = 1
+            cfg["training"]["batch_size"] = 8
+            cfg["training"]["device"] = "cpu"
+
+            loaders = build_dataloaders(cfg, splits=("train", "val"), project_root=root)
+            cfg_m1 = copy.deepcopy(cfg)
+            cfg_m1["model"]["name"] = "residual_mlp"
+            cfg_m2 = copy.deepcopy(cfg)
+            cfg_m2["model"]["name"] = "probabilistic_persistence"
+
+            r1 = train(cfg_m1, loaders["train"], loaders["val"], output_dir=root / "runs" / "mlp_test", verbose=False)
+            r2 = train(cfg_m2, loaders["train"], loaders["val"], output_dir=root / "runs" / "pp_test", verbose=False)
+
+            sum_dir = root / "runs" / "summary"
+            reports = run_evaluation(
+                [r1.checkpoint_path, r2.checkpoint_path],
+                splits=("id",),
+                device="cpu",
+                summary_dir=sum_dir,
+                save_preds=True,
+                calibrate_cqr=True,
+                ensemble=True,
+                ensemble_name="ens_test",
+                project_root=root,
+                verbose=False,
+            )
+            # 2 modelli x (raw + cqr) + ensemble x (raw + cqr) = 6 report.
+            self.assertEqual([r["experiment"] for r in reports], [
+                "mlp_test", "mlp_test+cqr", "pp_test", "pp_test+cqr", "ens_test", "ens_test+cqr"
+            ])
+            self.assertTrue((root / "runs" / "mlp_test" / "eval" / "metrics.json").is_file())
+            self.assertTrue((root / "runs" / "mlp_test" / "eval" / "metrics_cqr.json").is_file())
+            self.assertTrue((root / "runs" / "mlp_test" / "eval" / "predictions_id.npz").is_file())
+            self.assertTrue((root / "runs" / "mlp_test" / "eval" / "predictions_val.npz").is_file())
+            self.assertTrue((root / "runs" / "mlp_test" / "eval" / "predictions_cqr_id.npz").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "metrics.json").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "metrics_cqr.json").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "predictions_id.npz").is_file())
+            with open(sum_dir / "summary.csv", encoding="utf-8") as f:
+                self.assertEqual(len(list(csv.DictReader(f))), 6 * 4)
 
 
 if __name__ == "__main__":

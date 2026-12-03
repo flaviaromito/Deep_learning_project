@@ -300,6 +300,16 @@ class TestCommandLine(unittest.TestCase):
             self.assertTrue(bool(model.fitted.item()))
             self.assertGreater(float(model.offsets.abs().sum().item()), 0.0)
 
+    def test_train_dummy_seed_override_saves_new_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code = cli.main(
+                ["train", "--dummy", "--model", "persistence", "--seed", "123", "--epochs", "1", "--output-dir", tmp]
+            )
+            self.assertEqual(code, 0)
+            _, ckpt = load_model_from_checkpoint(Path(tmp) / "best.pt")
+            self.assertEqual(ckpt["seed"], 123)
+            self.assertEqual(ckpt["config"]["seed"], 123)
+
     def test_unknown_command_is_rejected(self) -> None:
         with self.assertRaises(SystemExit):
             cli.main(["valuta"])
