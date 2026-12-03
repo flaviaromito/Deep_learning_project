@@ -14,7 +14,8 @@ Flusso per ogni checkpoint (`runs/<nome>/best.pt`):
    complessive, per indice (NDVI/GNDVI/EVI), per (step, indice) e come
    macro-media per area (ogni area pesa uguale, utile su ood_s);
 5. scrive `runs/<nome>/eval/metrics.json` e una tabella riassuntiva
-   `summary.csv` / `summary.md` che confronta tutti i checkpoint valutati.
+   `summary.csv` / `summary.md` che confronta tutti i checkpoint valutati;
+6. salva i grafici diagnostici accanto al report, salvo `--no-plots`.
 
 Scala della MASE
 ----------------
@@ -39,6 +40,7 @@ import dataclasses
 import json
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -64,6 +66,14 @@ SUMMARY_METRICS: tuple[str, ...] = ("rmse", "mae", "wmape", "mase", "pinball", "
 
 
 @dataclass
+class ForecastMetadata:
+    climates: list[str]
+    dates: list[str | None]
+    sample_indices: np.ndarray
+    target_days: np.ndarray   # (N, H), giorni dopo t0
+
+
+@dataclass
 class PredictionSet:
     """Predizioni di un modello su uno split, insieme ai target e ai metadati.
 
@@ -76,31 +86,49 @@ class PredictionSet:
     target_raw: np.ndarray   # (N, H, C)
     target_mask: np.ndarray  # (N, H, C) bool, True = target da escludere
     areas: list[str]         # (N,)
+    metadata: ForecastMetadata | None = None
 
     def __len__(self) -> int:
         return int(self.preds.shape[0])
 
 
 @torch.no_grad()
-def predict(model: nn.Module, loader: Iterable[Mapping[str, Any]], device: torch.device | str = "cpu") -> PredictionSet:
+def predict(
+    model: nn.Module,
+    loader: Iterable[Mapping[str, Any]],
+    device: torch.device | str = "cpu",
+    *,
+    include_metadata: bool = False,
+) -> PredictionSet:
     """Esegue il modello su tutto il loader (modalità eval, senza gradienti)."""
     device = torch.device(device)
     model.eval()
     preds, targets, masks, areas = [], [], [], []
+    climates, dates, sample_indices, target_days = [], [], [], []
     for batch in loader:
         batch_dev = move_batch_to_device(batch, device)
+        batch_dev.pop("forecast_date", None)
         out = model(batch_dev)
         preds.append(out.detach().cpu().numpy().astype(np.float64))
         targets.append(batch["target_raw"].cpu().numpy().astype(np.float64))
         masks.append(batch["target_mask"].cpu().numpy().astype(bool))
         areas.extend(str(a) for a in batch["area"])
+        if include_metadata:
+            climates.extend(batch["climate"])
+            dates.extend(batch.get("forecast_date", [None] * out.shape[0]))
+            sample_indices.append(batch["sample_idx"].cpu().numpy())
+            target_days.append(batch["future_target_positions"].cpu().numpy() + 1)
     if not preds:
         raise ValueError("Il loader è vuoto: nessuna predizione calcolata.")
+    metadata = None
+    if include_metadata:
+        metadata = ForecastMetadata(climates, dates, np.concatenate(sample_indices), np.concatenate(target_days))
     return PredictionSet(
         preds=np.concatenate(preds, axis=0),
         target_raw=np.concatenate(targets, axis=0),
         target_mask=np.concatenate(masks, axis=0),
         areas=areas,
+        metadata=metadata,
     )
 
 
@@ -278,14 +306,54 @@ def evaluate_split(
     return report
 
 
+def _forecast_season(forecast_date: str | None) -> str:
+    if forecast_date is None:
+        return "Sconosciuta"
+    try:
+        month = date.fromisoformat(forecast_date).month
+    except ValueError:
+        return "Sconosciuta"
+    return ("Inverno", "Primavera", "Estate", "Autunno")[month % 12 // 3]
+
+
+def _mae_by_group(
+    median: np.ndarray,
+    target: np.ndarray,
+    mask: np.ndarray,
+    labels: Sequence[str],
+) -> dict[str, Any]:
+    """MAE per indice, aggregato sui target validi dei tre step di ogni gruppo."""
+    groups = np.asarray(labels)
+    report = {}
+    for label in sorted(set(labels)):
+        selected = groups == label
+        p, y, m = median[selected], target[selected], mask[selected]
+        valid = (~m) & np.isfinite(p) & np.isfinite(y)
+        report[label] = {
+            "n_samples": int(selected.sum()),
+            "by_target": {
+                name: {
+                    "mae": mae(p[..., c:c + 1], y[..., c:c + 1], m[..., c:c + 1]),
+                    "n_valid_targets": int(valid[..., c].sum()),
+                }
+                for c, name in enumerate(TARGET_SHORT_NAMES)
+            },
+        }
+    return report
+
+
 # =============================================================================
 # 4. Valutazione di uno o più checkpoint
 # =============================================================================
 
 
-def _data_cache_key(cfg: Mapping[str, Any]) -> str:
+def _data_cache_key(cfg: Mapping[str, Any], include_forecast_dates: bool) -> str:
     """Chiave che identifica i dati prodotti da una configurazione (per riusare i DataLoader)."""
-    return json.dumps({"data": cfg.get("data"), "preprocessing": cfg.get("preprocessing")}, sort_keys=True, default=str)
+    return json.dumps(
+        {"data": cfg.get("data"), "preprocessing": cfg.get("preprocessing"), "dates": include_forecast_dates},
+        sort_keys=True,
+        default=str,
+    )
 
 
 def evaluate_checkpoint(
@@ -298,8 +366,9 @@ def evaluate_checkpoint(
     loader_cache: dict[str, dict[str, Any]] | None = None,
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
+    plots_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Valuta un checkpoint sugli split richiesti e restituisce il report (non scrive su disco)."""
+    """Restituisce il report e salva le figure per split se viene indicata `plots_dir`."""
     from src.dataset import PreprocessingConfig, build_dataloaders
     from src.preprocessing import ArcsinhScaler
     from src.train import load_model_from_checkpoint, resolve_device
@@ -316,14 +385,18 @@ def evaluate_checkpoint(
     target_scaler = scaler if prep.normalize_targets else None
 
     # I DataLoader dipendono solo da dati e preprocessing: li riusiamo tra checkpoint compatibili.
-    key = _data_cache_key(cfg)
+    include_metadata = plots_dir is not None
+    key = _data_cache_key(cfg, include_metadata)
     cache = loader_cache.setdefault(key, {}) if loader_cache is not None else {}
     missing = [s for s in splits if s not in cache]
     if missing:
         if verbose:
             print(f"  Caricamento split {missing} ...")
         cache.update(
-            build_dataloaders(cfg, splits=missing, scaler=scaler, batch_size=batch_size, project_root=project_root)
+            build_dataloaders(
+                cfg, splits=missing, scaler=scaler, batch_size=batch_size,
+                project_root=project_root, include_forecast_dates=include_metadata,
+            )
         )
 
     quantiles = cfg.get("task", {}).get("quantiles", QUANTILES)
@@ -339,12 +412,30 @@ def evaluate_checkpoint(
     }
     for split in splits:
         start = time.time()
-        pred_set = predict(model, cache[split], dev)
+        pred_set = predict(model, cache[split], dev, include_metadata=include_metadata)
         preds_raw = to_original_scale(pred_set.preds, target_scaler)
-        report["splits"][split] = evaluate_split(
+        split_report = evaluate_split(
             preds_raw, pred_set.target_raw, pred_set.target_mask, pred_set.areas,
             mase_scale=mase_scale, quantiles=quantiles,
         )
+        report["splits"][split] = split_report
+        if plots_dir is not None and pred_set.metadata is not None:
+            from src.eval_plots import plot_split
+
+            median_idx = int(np.flatnonzero(np.isclose(quantiles, 0.5))[0])
+            median = preds_raw[..., median_idx]
+            seasons = [_forecast_season(day) for day in pred_set.metadata.dates]
+            climates = pred_set.metadata.climates
+            if any(climate != "unknown" for climate in climates):
+                split_report["by_climate"] = _mae_by_group(
+                    median, pred_set.target_raw, pred_set.target_mask, climates,
+                )
+            else:
+                split_report["climate_note"] = "La classe climatica è sconosciuta per il 100% delle finestre."
+            split_report["by_season"] = _mae_by_group(
+                median, pred_set.target_raw, pred_set.target_mask, seasons,
+            )
+            plot_split(split, split_report, pred_set, preds_raw, plots_dir / split)
         if verbose:
             o = report["splits"][split]["overall"]
             print(
@@ -373,9 +464,10 @@ def _fmt(value: Any, digits: int = 4) -> str:
 
 
 def summary_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
-    """Tabella markdown: una riga per (esperimento, split) con le metriche complessive."""
+    """Tabella markdown con le metriche complessive e le note sui dati per ciascuno split."""
     header = "| Esperimento | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |"
     lines = [header, "|" + "---|" * 9]
+    notes = []
     for rep in reports:
         for split, split_rep in rep["splits"].items():
             o = split_rep["overall"]
@@ -384,6 +476,10 @@ def summary_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
                 f"{_fmt(o.get('wmape'))} | {_fmt(o.get('mase'), 3)} | {_fmt(o.get('pinball'))} | "
                 f"{_fmt(o.get('crps'))} | {_fmt(o.get('coverage_80'), 3)} |"
             )
+            if note := split_rep.get("climate_note"):
+                notes.append(f"- `{rep['experiment']}` / `{split}`. {note}")
+    if notes:
+        lines.extend(["", *notes])
     return "\n".join(lines) + "\n"
 
 
@@ -415,6 +511,7 @@ def run_evaluation(
     batch_size: int | None = None,
     summary_dir: str | Path | None = None,
     use_mase: bool = True,
+    make_plots: bool = True,
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
@@ -422,6 +519,7 @@ def run_evaluation(
 
     Ogni report finisce in `<cartella del checkpoint>/eval/metrics.json`; il
     riepilogo comparativo in `summary_dir` (default: `runs/eval_summary/`).
+    Le figure si trovano in `<cartella del checkpoint>/eval/plots/`.
     """
     from src.config import load_config
 
@@ -446,11 +544,19 @@ def run_evaluation(
     for path in paths:
         if verbose:
             print(f"\nValutazione di {path}")
+        eval_dir = path.parent / "eval"
+        plots_dir = eval_dir / "plots" if make_plots else None
         rep = evaluate_checkpoint(
             path, splits=splits, device=device, batch_size=batch_size,
             mase_scale=mase_scale, loader_cache=loader_cache, project_root=project_root, verbose=verbose,
+            plots_dir=plots_dir,
         )
-        write_report(rep, path.parent / "eval" / METRICS_FILE)
+        write_report(rep, eval_dir / METRICS_FILE)
+        if plots_dir is not None:
+            from src.eval_plots import plot_training_history
+            from src.train import HISTORY_NAME
+
+            plot_training_history(path.parent / HISTORY_NAME, plots_dir / "training_loss.png")
         reports.append(rep)
 
     out_dir = Path(summary_dir) if summary_dir is not None else runs_dir / "eval_summary"
@@ -458,5 +564,7 @@ def run_evaluation(
     if verbose:
         print("\n" + summary_markdown(reports))
         print(f"Report per checkpoint: <cartella checkpoint>/eval/{METRICS_FILE}")
+        if make_plots:
+            print("Grafici per checkpoint: <cartella checkpoint>/eval/plots/")
         print(f"Riepilogo: {csv_path} e {md_path}")
     return reports

@@ -13,7 +13,7 @@ Specifica completa in `docs/batch_contract.md`.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence, TypedDict
+from typing import Any, Mapping, NotRequired, Sequence, TypedDict
 
 import torch
 
@@ -162,6 +162,7 @@ class Batch(TypedDict):
     area: list[str]                        # len B
     climate: list[str]                     # len B (100% "unknown" su ood_s)
     sample_idx: torch.Tensor               # (B,)        int64
+    forecast_date: NotRequired[list[str | None]]  # data t0, solo su richiesta
 
 
 def move_batch_to_device(

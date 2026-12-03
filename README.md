@@ -233,7 +233,8 @@ python -m unittest discover tests
 │   ├── metrics.py              # RMSE, MAE, WMAPE, MASE, CRPS, pinball, coverage         [fatto]
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
-│   ├── eval.py                 # valutazione su id / ood-s / ood-t                       [da fare]
+│   ├── eval.py                 # valutazione su id / ood-s / ood-t
+│   ├── eval_plots.py           # grafici di training e diagnostica della valutazione
 │   └── models/                 # architetture (baseline, RNN, Transformer)               [fatto]
 │       ├── __init__.py         # registro dei modelli e build_model(cfg)                 [fatto]
 │       ├── baselines.py        # persistenza e ResidualMLPBaseline                       [fatto]
@@ -339,8 +340,6 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 
 ## 7. Addestramento e valutazione
 
-*Valutazione end-to-end (`src/eval.py` e `python main.py eval`) da completare; le metriche sono già implementate e testate in [`src/metrics.py`](src/metrics.py).* Struttura:
-
 - **Addestramento**: `python main.py train`, con parametri letti da `config.yaml` (dettagli nella sezione "Training loop" qui sotto).
 - **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py)): `evaluate_predictions` calcola RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% (sia complessivi sia per coppia orizzonte/indice) sulla scala originale (de-normalizzando le predizioni `(B, 3, 3, 3)` sull'asse target tramite `ArcsinhScaler.inverse_transform_predictions` in [`src/preprocessing.py`](src/preprocessing.py)); `evaluate_predictions_by_group` calcola anche la macro-media per area (utile su `ood_s` per evitare che le aree più grandi dominino).
 - **Validazione**: sottoinsieme del train separato **per area** (`val_split_by: area`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`).
@@ -411,7 +410,25 @@ La persistenza non ha parametri: `train()` misura la loss una sola volta e salva
 
 ## 8. Risultati
 
-*Da completare.* Verrà inserita una tabella con le metriche per ogni split (`id`, `ood_s`, `ood_t`), per indice e per modello, confrontate con la baseline di persistenza.
+Per valutare un checkpoint già addestrato sui tre split `id`, `ood_s` e `ood_t`:
+
+```bash
+python main.py eval runs/default/best.pt
+```
+
+Il comando accetta anche più checkpoint e li confronta in `runs/eval_summary/summary.csv` e `summary.md`. Accanto a ogni checkpoint salva `eval/metrics.json` e i grafici PNG.
+
+| File in `eval/plots/` | Contenuto |
+|---|---|
+| `training_loss.png` | Loss di train e validazione per epoca, con l'epoca migliore. Richiede `history.json` |
+| `<split>/coverage.png` | Copertura osservata dell'intervallo q10–q90 per indice e step, con riferimento nominale dell'80% |
+| `<split>/mae_by_climate.png` | MAE della mediana per indice e classe climatica, per gli split con classi note |
+| `<split>/mae_by_season.png` | MAE della mediana per indice e stagione meteorologica alla data di fine storico |
+| `<split>/prediction_intervals.png` | Osservazioni, mediana prevista e banda q10–q90 nei giorni effettivi dei target, su un massimo di tre finestre campionate con seme fisso |
+
+Il MAE per gruppo è calcolato sulla scala originale, sui target validi dei tre step. Nei grafici `n` indica il numero di finestre nel gruppo. Il JSON riporta anche il numero di target validi per indice. Per `ood_s`, il confronto tra gruppi è disponibile per stagione. Una nota nel riepilogo segnala che la classe climatica è sconosciuta per il 100% delle finestre.
+
+Usa `--splits id` per valutare solo lo split ID o `--no-plots` per esportare solo le metriche e le tabelle standard.
 
 ---
 
@@ -419,7 +436,7 @@ La persistenza non ha parametri: `train()` misura la loss una sola volta e salva
 
 - [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri.
 - [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`).
-- [ ] **Script di valutazione** (`src/eval.py` e `python main.py eval`) per generare il report completo su `id`, `ood_s` e `ood_t`.
+- [x] **Script di valutazione** (`src/eval.py` e `python main.py eval`) per generare report e grafici su `id`, `ood_s` e `ood_t`.
 - [ ] **Ablation su `wind == 0` e feature di dominio**: confrontare sui modelli `mask_wind_zeros: true` vs `drop_features: ["wind"]` e l'impatto delle 10 `domain_features` ($F = 31$ vs $F = 21$).
 - [ ] **Scelta dell'architettura finale** tramite confronto sperimentale tra `residual_mlp`, `gru_encdec` e `transformer` (e relative ablation).
 - [ ] **Definizione di MASE** (scala di normalizzazione, ad esempio errore della persistenza sul train) da fissare e documentare.

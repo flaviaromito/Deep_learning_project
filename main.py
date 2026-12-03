@@ -40,6 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--batch-size", type=int, default=None, help="batch size di inferenza (default: training.batch_size)")
     ev.add_argument("--summary-dir", type=Path, default=None, help="cartella del riepilogo (default: runs/eval_summary)")
     ev.add_argument("--no-mase", action="store_true", help="non calcola la MASE (evita di caricare il train)")
+    ev.add_argument("--no-plots", action="store_true", help="salta i grafici e le metriche per clima e stagione")
     return parser
 
 
@@ -82,6 +83,7 @@ def _run_eval(args: argparse.Namespace) -> int:
         batch_size=args.batch_size,
         summary_dir=args.summary_dir,
         use_mase=not args.no_mase,
+        make_plots=not args.no_plots,
     )
     return 0
 

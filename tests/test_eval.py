@@ -20,6 +20,8 @@ import main as cli
 from src.config import load_config
 from src.contract import make_dummy_batch
 from src.eval import (
+    _forecast_season,
+    _mae_by_group,
     evaluate_split,
     persistence_mae_per_target,
     predict,
@@ -70,6 +72,20 @@ class TestPredict(unittest.TestCase):
         cfg = _cfg()
         with self.assertRaises(ValueError):
             predict(build_model(cfg, infer_num_features(cfg)), [], "cpu")
+
+    def test_metadata_stays_aligned_when_some_batches_have_no_dates(self) -> None:
+        cfg = _cfg()
+        model = build_model(cfg, infer_num_features(cfg))
+        loader = _dummy_loader(cfg, n_batches=2, batch_size=2)
+        loader[0]["forecast_date"] = ["2021-02-28", "2021-03-01"]
+        report = predict(model, loader, include_metadata=True)
+        metadata = report.metadata
+        self.assertIsNotNone(metadata)
+        self.assertEqual(metadata.dates, ["2021-02-28", "2021-03-01", None, None])
+        np.testing.assert_array_equal(
+            metadata.target_days,
+            np.concatenate([batch["future_target_positions"].numpy() + 1 for batch in loader]),
+        )
 
 
 class TestScaleAndMase(unittest.TestCase):
@@ -140,6 +156,20 @@ class TestEvaluateSplit(unittest.TestCase):
         self.assertNotIn("macro_by_area", report)
         self.assertNotIn("mase", report["overall"])
 
+    def test_stratified_mae_excludes_masked_targets_and_counts_observations(self) -> None:
+        dates = ["2021-11-30", "2021-12-01", "2022-01-01", None]
+        seasons = [_forecast_season(day) for day in dates]
+        self.assertEqual(seasons, ["Autunno", "Inverno", "Inverno", "Sconosciuta"])
+        target = self.target[:4]
+        median = target + np.arange(4)[:, None, None]
+        mask = self.mask[:4].copy()
+        mask[2, :, 0] = True
+        report = _mae_by_group(median, target, mask, seasons)
+        self.assertEqual(report["Inverno"]["n_samples"], 2)
+        self.assertEqual(report["Inverno"]["by_target"]["NDVI"]["n_valid_targets"], 3)
+        self.assertAlmostEqual(report["Inverno"]["by_target"]["NDVI"]["mae"], 1.0)
+        self.assertAlmostEqual(report["Inverno"]["by_target"]["GNDVI"]["mae"], 1.5)
+
 
 class TestOutputs(unittest.TestCase):
     def _report(self) -> dict:
@@ -158,6 +188,12 @@ class TestOutputs(unittest.TestCase):
         self.assertIn("`exp`", md)
         self.assertEqual(md.count("\n"), 2 + 2)
 
+    def test_summary_includes_climate_note_for_the_affected_split(self) -> None:
+        report = self._report()
+        note = "La classe climatica è sconosciuta per il 100% delle finestre."
+        report["splits"]["ood_s"] = {**report["splits"]["ood_s"], "climate_note": note}
+        self.assertIn(f"\n\n- `exp` / `ood_s`. {note}\n", summary_markdown([report]))
+
     def test_write_report_and_summary_are_valid_files(self) -> None:
         rep = self._report()
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,12 +209,14 @@ class TestOutputs(unittest.TestCase):
 class TestCli(unittest.TestCase):
     def test_eval_parser_accepts_arguments(self) -> None:
         args = cli._build_parser().parse_args(
-            ["eval", "runs/a/best.pt", "runs/b/best.pt", "--splits", "id", "ood_s", "--device", "cpu", "--no-mase"]
+            ["eval", "runs/a/best.pt", "runs/b/best.pt", "--splits", "id", "ood_s", "--device", "cpu",
+             "--no-mase", "--no-plots"]
         )
         self.assertEqual(args.command, "eval")
         self.assertEqual([p.as_posix() for p in args.checkpoints], ["runs/a/best.pt", "runs/b/best.pt"])
         self.assertEqual(args.splits, ["id", "ood_s"])
         self.assertTrue(args.no_mase)
+        self.assertTrue(args.no_plots)
 
     def test_eval_missing_checkpoint_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

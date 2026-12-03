@@ -237,6 +237,7 @@ class VegetationDataset(Dataset[dict[str, Any]]):
         areas: Sequence[str] | None = None,
         indices: Sequence[int] | np.ndarray | None = None,
         verify_json: bool = True,
+        include_forecast_dates: bool = False,
     ) -> None:
         self.split_dir = Path(split_dir)
         if not self.split_dir.is_dir():
@@ -309,6 +310,7 @@ class VegetationDataset(Dataset[dict[str, Any]]):
         sample_idx_chunks: list[np.ndarray] = []
         area_list: list[str] = []
         climate_list: list[str] = []
+        forecast_dates: list[str | None] | None = [] if include_forecast_dates else None
 
         # Se `indices` è fornito, mappiamo ciascun indice globale nella sua area
         sorted_req_indices: np.ndarray | None = None
@@ -380,6 +382,14 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                     fm_iter = fm_obj
 
                 n_sel = len(t_raw)
+                if forecast_dates is not None:
+                    if "history_timestamps" in d:
+                        timestamps = d["history_timestamps"]
+                        if local_sel is not None:
+                            timestamps = timestamps[local_sel]
+                        forecast_dates.extend(str(days[-1])[:10] if len(days) else None for days in timestamps)
+                    else:
+                        forecast_dates.extend([None] * n_sel)
                 if n_sel == 0:
                     continue
 
@@ -564,6 +574,7 @@ class VegetationDataset(Dataset[dict[str, Any]]):
         )
         self._areas: list[str] = area_list
         self._climates: list[str] = climate_list
+        self._forecast_dates = forecast_dates
 
     def __len__(self) -> int:
         return int(self._target_raw.shape[0])
@@ -579,7 +590,7 @@ class VegetationDataset(Dataset[dict[str, Any]]):
         f_start = int(self._future_offsets[idx])
         f_end = int(self._future_offsets[idx + 1])
 
-        return {
+        sample = {
             "history": torch.from_numpy(self._history_values[h_start:h_end]),
             "history_mask": torch.from_numpy(self._history_masks[h_start:h_end]),
             "future": torch.from_numpy(self._future_values[f_start:f_end]),
@@ -593,6 +604,9 @@ class VegetationDataset(Dataset[dict[str, Any]]):
             "climate": self._climates[idx],
             "sample_idx": int(self._sample_indices[idx]),
         }
+        if self._forecast_dates is not None:
+            sample["forecast_date"] = self._forecast_dates[idx]
+        return sample
 
 
 # =============================================================================
@@ -694,7 +708,7 @@ def collate_vegetation_batch(
         future_delta_t = torch.zeros((batch_size, t_f), dtype=torch.float32)
         target_delta_t = torch.zeros((batch_size, N_FUTURE), dtype=torch.float32)
 
-    return {
+    batch: Batch = {
         "history": history,
         "history_mask": history_mask,
         "history_padding_mask": history_padding_mask,
@@ -715,6 +729,9 @@ def collate_vegetation_batch(
         "climate": [str(s["climate"]) for s in samples],
         "sample_idx": sample_idx,
     }
+    if any("forecast_date" in sample for sample in samples):
+        batch["forecast_date"] = [sample.get("forecast_date") for sample in samples]
+    return batch
 
 
 class VegetationCollateFn:
@@ -765,6 +782,7 @@ def build_dataset(
     train_val_split: TrainValSplit | None = None,
     project_root: Path = PROJECT_ROOT,
     verify_json: bool = True,
+    include_forecast_dates: bool = False,
 ) -> VegetationDataset:
     """Costruisce il `VegetationDataset` per uno split (`train`, `val`, `id`, `ood_s`, `ood_t`)."""
     if cfg is None:
@@ -791,6 +809,7 @@ def build_dataset(
                 preprocessing=prep,
                 areas=areas,
                 verify_json=verify_json,
+                include_forecast_dates=include_forecast_dates,
             )
         if train_val_split.mode == "random":
             indices = (
@@ -802,6 +821,7 @@ def build_dataset(
                 preprocessing=prep,
                 indices=indices,
                 verify_json=verify_json,
+                include_forecast_dates=include_forecast_dates,
             )
         raise ValueError(f"Modalità TrainValSplit non riconosciuta: {train_val_split.mode}")
 
@@ -817,6 +837,7 @@ def build_dataset(
         scaler=scaler,
         preprocessing=prep,
         verify_json=verify_json,
+        include_forecast_dates=include_forecast_dates,
     )
 
 
@@ -831,6 +852,7 @@ def build_dataloaders(
     pin_memory: bool = False,
     project_root: Path = PROJECT_ROOT,
     verify_json: bool = True,
+    include_forecast_dates: bool = False,
 ) -> dict[str, DataLoader[Batch]]:
     """Costruisce i `DataLoader` PyTorch per gli split richiesti leggendo `config.yaml`.
 
@@ -863,6 +885,7 @@ def build_dataloaders(
             train_val_split=train_val_split,
             project_root=project_root,
             verify_json=verify_json,
+            include_forecast_dates=include_forecast_dates,
         )
         is_train = split_name == "train"
         generator = torch.Generator().manual_seed(seed) if is_train else None
