@@ -38,6 +38,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import json
+import math
 import time
 from dataclasses import dataclass
 from datetime import date
@@ -55,6 +56,9 @@ from src.metrics import coverage, crps, evaluate_predictions, mae, mase, pinball
 DEFAULT_EVAL_SPLITS: tuple[str, ...] = ("id", "ood_s", "ood_t")
 MASE_SCALE_FILE = "mase_scale_train.json"
 METRICS_FILE = "metrics.json"
+METRICS_CQR_FILE = "metrics_cqr.json"
+PREDICTIONS_FILE_TEMPLATE = "predictions_{split}.npz"
+PREDICTIONS_CQR_FILE_TEMPLATE = "predictions_cqr_{split}.npz"
 
 # Metriche riportate nelle tabelle riassuntive (nome, sezione del report).
 SUMMARY_METRICS: tuple[str, ...] = ("rmse", "mae", "wmape", "mase", "pinball", "crps", "coverage_80")
@@ -86,6 +90,10 @@ class PredictionSet:
     target_raw: np.ndarray   # (N, H, C)
     target_mask: np.ndarray  # (N, H, C) bool, True = target da escludere
     areas: list[str]         # (N,)
+    climates: list[str] | None = None
+    sample_idx: np.ndarray | None = None
+    last_obs: np.ndarray | None = None
+    target_delta_t: np.ndarray | None = None
     metadata: ForecastMetadata | None = None
 
     def __len__(self) -> int:
@@ -104,7 +112,14 @@ def predict(
     device = torch.device(device)
     model.eval()
     preds, targets, masks, areas = [], [], [], []
-    climates, dates, sample_indices, target_days = [], [], [], []
+    climates: list[str] = []
+    sample_indices: list[np.ndarray] = []
+    last_obs_list: list[np.ndarray] = []
+    target_dts: list[np.ndarray] = []
+    dates: list[str | None] = []
+    target_days: list[np.ndarray] = []
+    has_climate = has_sample_idx = has_last_obs = has_target_dt = True
+
     for batch in loader:
         batch_dev = move_batch_to_device(batch, device)
         batch_dev.pop("forecast_date", None)
@@ -113,21 +128,46 @@ def predict(
         targets.append(batch["target_raw"].cpu().numpy().astype(np.float64))
         masks.append(batch["target_mask"].cpu().numpy().astype(bool))
         areas.extend(str(a) for a in batch["area"])
+        if has_climate and "climate" in batch:
+            climates.extend(str(c) for c in batch["climate"])
+        else:
+            has_climate = False
+        if has_sample_idx and "sample_idx" in batch:
+            sample_indices.append(batch["sample_idx"].cpu().numpy().astype(np.int64))
+        else:
+            has_sample_idx = False
+        if has_last_obs and "last_obs" in batch:
+            last_obs_list.append(batch["last_obs"].cpu().numpy().astype(np.float64))
+        else:
+            has_last_obs = False
+        if has_target_dt and "target_delta_t" in batch:
+            target_dts.append(batch["target_delta_t"].cpu().numpy().astype(np.float64))
+        else:
+            has_target_dt = False
         if include_metadata:
-            climates.extend(batch["climate"])
             dates.extend(batch.get("forecast_date", [None] * out.shape[0]))
-            sample_indices.append(batch["sample_idx"].cpu().numpy())
             target_days.append(batch["future_target_positions"].cpu().numpy() + 1)
+
     if not preds:
         raise ValueError("Il loader è vuoto: nessuna predizione calcolata.")
+    sample_idx = np.concatenate(sample_indices, axis=0) if has_sample_idx else None
     metadata = None
     if include_metadata:
-        metadata = ForecastMetadata(climates, dates, np.concatenate(sample_indices), np.concatenate(target_days))
+        metadata = ForecastMetadata(
+            climates if has_climate else ["unknown"] * len(dates),
+            dates,
+            sample_idx if sample_idx is not None else np.arange(len(dates)),
+            np.concatenate(target_days),
+        )
     return PredictionSet(
         preds=np.concatenate(preds, axis=0),
         target_raw=np.concatenate(targets, axis=0),
         target_mask=np.concatenate(masks, axis=0),
         areas=areas,
+        climates=climates if has_climate else None,
+        sample_idx=sample_idx,
+        last_obs=np.concatenate(last_obs_list, axis=0) if has_last_obs else None,
+        target_delta_t=np.concatenate(target_dts, axis=0) if has_target_dt else None,
         metadata=metadata,
     )
 
@@ -142,6 +182,164 @@ def to_original_scale(preds: np.ndarray, scaler: Any | None) -> np.ndarray:
     if scaler is None:
         return np.asarray(preds, dtype=np.float64)
     return np.asarray(scaler.inverse_transform_predictions(np.asarray(preds, dtype=np.float64)), dtype=np.float64)
+
+
+def to_original_scale_targets(values: np.ndarray, scaler: Any | None) -> np.ndarray:
+    """Riporta un tensore target `(N, C)` o `(N, H, C)` (es. `last_obs`) sulla scala originale."""
+    if scaler is None:
+        return np.asarray(values, dtype=np.float64)
+    return np.asarray(scaler.inverse_transform_targets(np.asarray(values, dtype=np.float64)), dtype=np.float64)
+
+
+def save_predictions_npz(
+    path: str | Path,
+    preds_raw: np.ndarray,
+    pred_set: PredictionSet,
+    *,
+    last_obs_raw: np.ndarray | None = None,
+) -> Path:
+    """Salva predizioni (scala originale), target e metadati in formato `.npz` compresso."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, np.ndarray] = {
+        "preds_raw": np.asarray(preds_raw, dtype=np.float32),
+        "target_raw": np.asarray(pred_set.target_raw, dtype=np.float32),
+        "target_mask": np.asarray(pred_set.target_mask, dtype=bool),
+        "areas": np.asarray(pred_set.areas, dtype=str),
+    }
+    if pred_set.climates is not None:
+        payload["climates"] = np.asarray(pred_set.climates, dtype=str)
+    if pred_set.sample_idx is not None:
+        payload["sample_idx"] = np.asarray(pred_set.sample_idx, dtype=np.int64)
+    if last_obs_raw is not None:
+        payload["last_obs_raw"] = np.asarray(last_obs_raw, dtype=np.float32)
+    if pred_set.target_delta_t is not None:
+        payload["target_delta_t"] = np.asarray(pred_set.target_delta_t, dtype=np.float32)
+    np.savez_compressed(out_path, **payload)
+    return out_path
+
+
+def load_predictions_npz(path: str | Path) -> dict[str, np.ndarray]:
+    """Carica un file `.npz` salvato da `save_predictions_npz`."""
+    npz_path = Path(path)
+    if not npz_path.is_file():
+        raise FileNotFoundError(f"File predizioni non trovato: {npz_path}")
+    with np.load(npz_path, allow_pickle=False) as d:
+        return {k: d[k] for k in d.files}
+
+
+def fit_cqr_offsets(
+    val_preds_raw: np.ndarray,
+    val_target_raw: np.ndarray,
+    val_target_mask: np.ndarray | None = None,
+    *,
+    quantiles: Sequence[float] = QUANTILES,
+    alpha: float | None = None,
+    allow_shrink: bool = False,
+) -> np.ndarray:
+    """Stima gli offset conformi CQR `(H, C)` sulla sola validazione (scala originale).
+
+    Per ogni orizzonte `h` e indice `c` calcola lo score di non-conformità
+    `E_i = max(q_low(x_i) - y_i, y_i - q_high(x_i))` e prende il quantile empirico
+    con correzione a campione finito `ceil((n + 1) * (1 - alpha)) / n`.
+    Con `allow_shrink=False` (default) impone `offsets >= 0` così non restringe
+    mai intervalli che raggiungono già la copertura nominale su `val`.
+    """
+    preds = np.asarray(val_preds_raw, dtype=np.float64)
+    target = np.asarray(val_target_raw, dtype=np.float64)
+    if preds.ndim != 4 or preds.shape[-1] < 2:
+        raise ValueError(f"Attese val_preds_raw (N, H, C, Q>=2), trovata shape {preds.shape}.")
+    if target.shape != preds.shape[:-1]:
+        raise ValueError(f"Shape incompatibile tra val_target_raw {target.shape} e val_preds_raw {preds.shape}.")
+    if val_target_mask is None:
+        mask = np.zeros(target.shape, dtype=bool)
+    else:
+        mask = np.asarray(val_target_mask, dtype=bool)
+        if mask.shape != target.shape:
+            raise ValueError(f"val_target_mask {mask.shape} != val_target_raw {target.shape}.")
+
+    q = np.asarray(quantiles, dtype=np.float64)
+    if alpha is None:
+        if q.size < 2:
+            raise ValueError("Servono almeno 2 quantili per ricavare alpha.")
+        alpha = 1.0 - (float(q[-1]) - float(q[0]))
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha deve essere in (0, 1), trovato {alpha}.")
+
+    _, n_h, n_c, _ = preds.shape
+    offsets = np.zeros((n_h, n_c), dtype=np.float64)
+    for h in range(n_h):
+        for c in range(n_c):
+            valid = (
+                (~mask[:, h, c])
+                & np.isfinite(target[:, h, c])
+                & np.isfinite(preds[:, h, c, 0])
+                & np.isfinite(preds[:, h, c, -1])
+            )
+            if not np.any(valid):
+                raise ValueError(f"Nessun campione valido in val per CQR a (step={h}, target={c}).")
+            scores = np.maximum(
+                preds[valid, h, c, 0] - target[valid, h, c],
+                target[valid, h, c] - preds[valid, h, c, -1],
+            )
+            n = int(scores.size)
+            level = min(1.0, math.ceil((n + 1) * (1.0 - alpha)) / n)
+            q_hat = float(np.quantile(scores, level, method="higher"))
+            if not allow_shrink:
+                q_hat = max(0.0, q_hat)
+            offsets[h, c] = q_hat
+    return offsets
+
+
+def apply_cqr_offsets(preds_raw: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Applica gli offset CQR `(H, C)` agli estremi `[q_low, q_high]` lasciando invariata la mediana."""
+    out = np.asarray(preds_raw, dtype=np.float64).copy()
+    off = np.asarray(offsets, dtype=np.float64)
+    if out.ndim != 4 or out.shape[-1] < 2:
+        raise ValueError(f"Attese preds_raw (N, H, C, Q>=2), trovata shape {out.shape}.")
+    if off.shape != out.shape[1:3]:
+        raise ValueError(f"Shape offsets {off.shape} != attesa {out.shape[1:3]}.")
+    out[..., 0] = out[..., 0] - off[None, :, :]
+    out[..., -1] = out[..., -1] + off[None, :, :]
+    if out.shape[-1] >= 3:
+        out[..., 0] = np.minimum(out[..., 0], out[..., 1])
+        out[..., -1] = np.maximum(out[..., -1], out[..., -2])
+    else:
+        mid = 0.5 * (out[..., 0] + out[..., 1])
+        out[..., 0] = np.minimum(out[..., 0], mid)
+        out[..., 1] = np.maximum(out[..., 1], mid)
+    return out
+
+
+def combine_ensemble_predictions(
+    preds_list: Sequence[np.ndarray],
+    weights: Sequence[float] | None = None,
+) -> np.ndarray:
+    """Combina più predizioni `(N, H, C, Q)` tramite media quantile-per-quantile."""
+    if len(preds_list) < 2:
+        raise ValueError("L'ensemble richiede almeno 2 modelli.")
+    arrays = [np.asarray(p, dtype=np.float64) for p in preds_list]
+    ref_shape = arrays[0].shape
+    if len(ref_shape) != 4:
+        raise ValueError(f"Attese predizioni 4D (N, H, C, Q), trovata shape {ref_shape}.")
+    for i, arr in enumerate(arrays[1:], start=1):
+        if arr.shape != ref_shape:
+            raise ValueError(f"Shape incoerente nel membro {i}: {arr.shape} != {ref_shape}.")
+
+    if weights is None:
+        w = np.full(len(arrays), 1.0 / len(arrays), dtype=np.float64)
+    else:
+        if len(weights) != len(arrays):
+            raise ValueError(f"Numero di pesi ({len(weights)}) != numero di modelli ({len(arrays)}).")
+        w = np.asarray(weights, dtype=np.float64)
+        if not np.all(np.isfinite(w)) or np.any(w < 0.0) or float(w.sum()) <= 0.0:
+            raise ValueError("I pesi dell'ensemble devono essere finiti, >= 0 e con somma > 0.")
+        w = w / float(w.sum())
+
+    out = np.zeros(ref_shape, dtype=np.float64)
+    for weight, arr in zip(w, arrays):
+        out += weight * arr
+    return out
 
 
 # =============================================================================
@@ -349,26 +547,28 @@ def _mae_by_group(
 
 def _data_cache_key(cfg: Mapping[str, Any], include_forecast_dates: bool) -> str:
     """Chiave che identifica i dati prodotti da una configurazione (per riusare i DataLoader)."""
+    data_cfg = dict(cfg.get("data") or {})
+    raw_val_seed = data_cfg.get("val_split_seed")
+    data_cfg["val_split_seed"] = int(raw_val_seed) if raw_val_seed is not None else int(cfg.get("seed", 42))
     return json.dumps(
-        {"data": cfg.get("data"), "preprocessing": cfg.get("preprocessing"), "dates": include_forecast_dates},
+        {"data": data_cfg, "preprocessing": cfg.get("preprocessing"), "dates": include_forecast_dates},
         sort_keys=True,
         default=str,
     )
 
 
-def evaluate_checkpoint(
+def _predict_checkpoint_splits(
     checkpoint_path: str | Path,
     *,
-    splits: Sequence[str] = DEFAULT_EVAL_SPLITS,
+    splits: Sequence[str],
     device: str = "auto",
     batch_size: int | None = None,
-    mase_scale: np.ndarray | None = None,
     loader_cache: dict[str, dict[str, Any]] | None = None,
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
-    plots_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Restituisce il report e salva le figure per split se viene indicata `plots_dir`."""
+    include_metadata: bool = False,
+) -> tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]:
+    """Carica un checkpoint ed esegue l'inferenza (scala originale) sugli split indicati."""
     from src.dataset import PreprocessingConfig, build_dataloaders
     from src.preprocessing import ArcsinhScaler
     from src.train import load_model_from_checkpoint, resolve_device
@@ -385,10 +585,10 @@ def evaluate_checkpoint(
     target_scaler = scaler if prep.normalize_targets else None
 
     # I DataLoader dipendono solo da dati e preprocessing: li riusiamo tra checkpoint compatibili.
-    include_metadata = plots_dir is not None
     key = _data_cache_key(cfg, include_metadata)
     cache = loader_cache.setdefault(key, {}) if loader_cache is not None else {}
-    missing = [s for s in splits if s not in cache]
+    ordered_splits = tuple(dict.fromkeys(splits))
+    missing = [s for s in ordered_splits if s not in cache]
     if missing:
         if verbose:
             print(f"  Caricamento split {missing} ...")
@@ -400,20 +600,62 @@ def evaluate_checkpoint(
         )
 
     quantiles = cfg.get("task", {}).get("quantiles", QUANTILES)
-    report: dict[str, Any] = {
+    meta: dict[str, Any] = {
         "checkpoint": str(checkpoint_path),
         "experiment": checkpoint_path.parent.name,
         "model": cfg["model"]["name"],
         "num_features": int(ckpt["num_features"]),
         "best_epoch": int(ckpt["best_epoch"]),
         "best_val_loss": float(ckpt["best_val_loss"]),
+        "quantiles": list(quantiles),
+    }
+
+    pred_sets: dict[str, PredictionSet] = {}
+    preds_raw: dict[str, np.ndarray] = {}
+    last_obs_raw: dict[str, np.ndarray | None] = {}
+    for split in ordered_splits:
+        pred_set = predict(model, cache[split], dev, include_metadata=include_metadata)
+        pred_sets[split] = pred_set
+        preds_raw[split] = to_original_scale(pred_set.preds, target_scaler)
+        last_obs_raw[split] = (
+            to_original_scale_targets(pred_set.last_obs, target_scaler)
+            if pred_set.last_obs is not None
+            else None
+        )
+    return meta, pred_sets, preds_raw, last_obs_raw
+
+
+def _build_report_from_predictions(
+    meta: Mapping[str, Any],
+    preds_by_split: Mapping[str, np.ndarray],
+    pred_sets: Mapping[str, PredictionSet],
+    splits: Sequence[str],
+    *,
+    mase_scale: np.ndarray | None,
+    experiment_name: str | None = None,
+    extra_fields: Mapping[str, Any] | None = None,
+    verbose: bool = True,
+    plots_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Costruisce il report completo sugli split richiesti a partire da predizioni già calcolate."""
+    quantiles = meta.get("quantiles", QUANTILES)
+    report: dict[str, Any] = {
+        "checkpoint": meta.get("checkpoint"),
+        "experiment": experiment_name if experiment_name is not None else meta["experiment"],
+        "model": meta["model"],
+        "num_features": meta.get("num_features"),
+        "best_epoch": meta.get("best_epoch"),
+        "best_val_loss": meta.get("best_val_loss"),
         "mase_scale": {n: float(v) for n, v in zip(TARGET_SHORT_NAMES, mase_scale)} if mase_scale is not None else None,
         "splits": {},
     }
+    if extra_fields:
+        report.update(extra_fields)
+
     for split in splits:
         start = time.time()
-        pred_set = predict(model, cache[split], dev, include_metadata=include_metadata)
-        preds_raw = to_original_scale(pred_set.preds, target_scaler)
+        pred_set = pred_sets[split]
+        preds_raw = preds_by_split[split]
         split_report = evaluate_split(
             preds_raw, pred_set.target_raw, pred_set.target_mask, pred_set.areas,
             mase_scale=mase_scale, quantiles=quantiles,
@@ -444,6 +686,34 @@ def evaluate_checkpoint(
                 f"{time.time() - start:.1f}s"
             )
     return report
+
+
+def evaluate_checkpoint(
+    checkpoint_path: str | Path,
+    *,
+    splits: Sequence[str] = DEFAULT_EVAL_SPLITS,
+    device: str = "auto",
+    batch_size: int | None = None,
+    mase_scale: np.ndarray | None = None,
+    loader_cache: dict[str, dict[str, Any]] | None = None,
+    project_root: Path = PROJECT_ROOT,
+    verbose: bool = True,
+    plots_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Valuta un checkpoint e salva le figure per split se viene indicata `plots_dir`."""
+    meta, pred_sets, preds_raw, _ = _predict_checkpoint_splits(
+        checkpoint_path,
+        splits=splits,
+        device=device,
+        batch_size=batch_size,
+        loader_cache=loader_cache,
+        project_root=project_root,
+        verbose=verbose,
+        include_metadata=plots_dir is not None,
+    )
+    return _build_report_from_predictions(
+        meta, preds_raw, pred_sets, splits, mase_scale=mase_scale, verbose=verbose, plots_dir=plots_dir,
+    )
 
 
 def summary_rows(reports: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -503,6 +773,41 @@ def write_summary(reports: Sequence[Mapping[str, Any]], output_dir: Path) -> tup
     return csv_path, md_path
 
 
+def _save_split_predictions(
+    target_dir: Path,
+    splits: Sequence[str],
+    preds_by_split: Mapping[str, np.ndarray],
+    pred_sets: Mapping[str, PredictionSet],
+    last_obs_by_split: Mapping[str, np.ndarray | None],
+    *,
+    template: str = PREDICTIONS_FILE_TEMPLATE,
+) -> None:
+    for split in splits:
+        save_predictions_npz(
+            target_dir / template.format(split=split),
+            preds_by_split[split],
+            pred_sets[split],
+            last_obs_raw=last_obs_by_split.get(split),
+        )
+
+
+def _check_ensemble_alignment(
+    member_pred_sets: Sequence[Mapping[str, PredictionSet]],
+    splits: Sequence[str],
+) -> None:
+    ref_sets = member_pred_sets[0]
+    for split in splits:
+        ref = ref_sets[split]
+        for idx, cur_sets in enumerate(member_pred_sets[1:], start=1):
+            cur = cur_sets[split]
+            if cur.target_raw.shape != ref.target_raw.shape or not np.allclose(cur.target_raw, ref.target_raw, atol=1e-6):
+                raise ValueError(f"target_raw incompatibile tra membro 0 e membro {idx} su split '{split}'.")
+            if not np.array_equal(cur.target_mask, ref.target_mask):
+                raise ValueError(f"target_mask incompatibile tra membro 0 e membro {idx} su split '{split}'.")
+            if cur.areas != ref.areas:
+                raise ValueError(f"areas incompatibile tra membro 0 e membro {idx} su split '{split}'.")
+
+
 def run_evaluation(
     checkpoints: Sequence[str | Path],
     *,
@@ -512,6 +817,11 @@ def run_evaluation(
     summary_dir: str | Path | None = None,
     use_mase: bool = True,
     make_plots: bool = True,
+    save_preds: bool = False,
+    calibrate_cqr: bool = False,
+    ensemble: bool = False,
+    ensemble_members: Sequence[str | Path] | None = None,
+    ensemble_name: str = "ensemble",
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
@@ -519,7 +829,14 @@ def run_evaluation(
 
     Ogni report finisce in `<cartella del checkpoint>/eval/metrics.json`; il
     riepilogo comparativo in `summary_dir` (default: `runs/eval_summary/`).
-    Le figure si trovano in `<cartella del checkpoint>/eval/plots/`.
+    Le figure delle predizioni base si trovano in `<cartella del checkpoint>/eval/plots/`.
+
+    Opzioni aggiuntive:
+    - `save_preds`: salva `predictions_<split>.npz` nella cartella `eval/` di ogni modello;
+    - `calibrate_cqr`: stima gli offset CQR sulla sola validazione (`val`) e aggiunge il
+      report `<experiment>+cqr` salvando `metrics_cqr.json`;
+    - `ensemble` / `ensemble_members`: calcola l'ensemble (media dei quantili sulla scala
+      originale) dei checkpoint indicati salvandolo in `<summary_dir>/<ensemble_name>/`.
     """
     from src.config import load_config
 
@@ -529,6 +846,18 @@ def run_evaluation(
     for p in paths:
         if not p.is_file():
             raise FileNotFoundError(f"Checkpoint non trovato: {p}")
+
+    do_ensemble = bool(ensemble or ensemble_members is not None)
+    member_paths = [Path(c) for c in ensemble_members] if ensemble_members is not None else list(paths)
+    if do_ensemble:
+        if len(member_paths) < 2:
+            raise ValueError("L'ensemble richiede almeno 2 checkpoint.")
+        for p in member_paths:
+            if not p.is_file():
+                raise FileNotFoundError(f"Checkpoint membro ensemble non trovato: {p}")
+
+    requested_splits = tuple(dict.fromkeys(splits))
+    needed_splits = tuple(dict.fromkeys((*requested_splits, "val"))) if calibrate_cqr else requested_splits
 
     base_cfg = load_config()
     runs_dir = Path(project_root) / base_cfg.get("output", {}).get("dir", "runs")
@@ -540,16 +869,32 @@ def run_evaluation(
             print(f"Scala MASE (persistenza sul train): {pretty}")
 
     loader_cache: dict[str, dict[str, Any]] = {}
+    cached_outputs: dict[Path, tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]] = {}
+
+    def _get_outputs(ckpt_path: Path) -> tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]:
+        resolved = ckpt_path.resolve()
+        if resolved not in cached_outputs:
+            cached_outputs[resolved] = _predict_checkpoint_splits(
+                ckpt_path,
+                splits=needed_splits,
+                device=device,
+                batch_size=batch_size,
+                loader_cache=loader_cache,
+                project_root=project_root,
+                verbose=verbose,
+                include_metadata=make_plots,
+            )
+        return cached_outputs[resolved]
+
     reports = []
     for path in paths:
         if verbose:
             print(f"\nValutazione di {path}")
         eval_dir = path.parent / "eval"
         plots_dir = eval_dir / "plots" if make_plots else None
-        rep = evaluate_checkpoint(
-            path, splits=splits, device=device, batch_size=batch_size,
-            mase_scale=mase_scale, loader_cache=loader_cache, project_root=project_root, verbose=verbose,
-            plots_dir=plots_dir,
+        meta, pred_sets, preds_raw, last_obs_raw = _get_outputs(path)
+        rep = _build_report_from_predictions(
+            meta, preds_raw, pred_sets, requested_splits, mase_scale=mase_scale, verbose=verbose, plots_dir=plots_dir,
         )
         write_report(rep, eval_dir / METRICS_FILE)
         if plots_dir is not None:
@@ -557,9 +902,109 @@ def run_evaluation(
             from src.train import HISTORY_NAME
 
             plot_training_history(path.parent / HISTORY_NAME, plots_dir / "training_loss.png")
+        if save_preds:
+            _save_split_predictions(eval_dir, needed_splits, preds_raw, pred_sets, last_obs_raw)
         reports.append(rep)
 
+        if calibrate_cqr:
+            val_ps = pred_sets["val"]
+            offsets = fit_cqr_offsets(
+                preds_raw["val"], val_ps.target_raw, val_ps.target_mask, quantiles=meta["quantiles"]
+            )
+            cqr_preds = {sp: apply_cqr_offsets(preds_raw[sp], offsets) for sp in needed_splits}
+            if verbose:
+                print(f"  [CQR stimato su val] {meta['experiment']}+cqr")
+            rep_cqr = _build_report_from_predictions(
+                meta,
+                cqr_preds,
+                pred_sets,
+                requested_splits,
+                mase_scale=mase_scale,
+                experiment_name=f"{rep['experiment']}+cqr",
+                extra_fields={"cqr_offsets": offsets},
+                verbose=verbose,
+            )
+            write_report(rep_cqr, eval_dir / METRICS_CQR_FILE)
+            if save_preds:
+                _save_split_predictions(
+                    eval_dir,
+                    needed_splits,
+                    cqr_preds,
+                    pred_sets,
+                    last_obs_raw,
+                    template=PREDICTIONS_CQR_FILE_TEMPLATE,
+                )
+            reports.append(rep_cqr)
+
     out_dir = Path(summary_dir) if summary_dir is not None else runs_dir / "eval_summary"
+
+    if do_ensemble:
+        if verbose:
+            print(f"\nValutazione ensemble '{ensemble_name}' ({len(member_paths)} membri)")
+        member_outputs = [_get_outputs(mp) for mp in member_paths]
+        _check_ensemble_alignment([mo[1] for mo in member_outputs], needed_splits)
+        ref_meta = member_outputs[0][0]
+        ref_sets = member_outputs[0][1]
+        ref_last_obs = member_outputs[0][3]
+        ens_preds = {
+            sp: combine_ensemble_predictions([mo[2][sp] for mo in member_outputs])
+            for sp in needed_splits
+        }
+        ens_meta = {
+            "checkpoint": None,
+            "experiment": ensemble_name,
+            "model": "ensemble",
+            "num_features": None,
+            "best_epoch": None,
+            "best_val_loss": None,
+            "quantiles": ref_meta["quantiles"],
+        }
+        ens_extra = {"members": [mo[0]["experiment"] for mo in member_outputs]}
+        ens_rep = _build_report_from_predictions(
+            ens_meta,
+            ens_preds,
+            ref_sets,
+            requested_splits,
+            mase_scale=mase_scale,
+            extra_fields=ens_extra,
+            verbose=verbose,
+        )
+        ens_dir = out_dir / ensemble_name
+        write_report(ens_rep, ens_dir / METRICS_FILE)
+        if save_preds:
+            _save_split_predictions(ens_dir, needed_splits, ens_preds, ref_sets, ref_last_obs)
+        reports.append(ens_rep)
+
+        if calibrate_cqr:
+            val_ps = ref_sets["val"]
+            ens_offsets = fit_cqr_offsets(
+                ens_preds["val"], val_ps.target_raw, val_ps.target_mask, quantiles=ens_meta["quantiles"]
+            )
+            ens_cqr_preds = {sp: apply_cqr_offsets(ens_preds[sp], ens_offsets) for sp in needed_splits}
+            if verbose:
+                print(f"  [CQR stimato su val] {ensemble_name}+cqr")
+            ens_rep_cqr = _build_report_from_predictions(
+                ens_meta,
+                ens_cqr_preds,
+                ref_sets,
+                requested_splits,
+                mase_scale=mase_scale,
+                experiment_name=f"{ensemble_name}+cqr",
+                extra_fields={**ens_extra, "cqr_offsets": ens_offsets},
+                verbose=verbose,
+            )
+            write_report(ens_rep_cqr, ens_dir / METRICS_CQR_FILE)
+            if save_preds:
+                _save_split_predictions(
+                    ens_dir,
+                    needed_splits,
+                    ens_cqr_preds,
+                    ref_sets,
+                    ref_last_obs,
+                    template=PREDICTIONS_CQR_FILE_TEMPLATE,
+                )
+            reports.append(ens_rep_cqr)
+
     csv_path, md_path = write_summary(reports, out_dir)
     if verbose:
         print("\n" + summary_markdown(reports))

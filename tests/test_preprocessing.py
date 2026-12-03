@@ -331,6 +331,22 @@ class TestTrainValSplit(unittest.TestCase):
         self.assertEqual(split_rand.total_samples, 104699)
         self.assertAlmostEqual(split_rand.val_fraction_actual, 0.15, delta=0.001)
 
+    def test_val_split_seed_keeps_split_fixed_across_training_seeds(self) -> None:
+        areas = self._synthetic_areas()
+        base_cfg = {"seed": 42, "data": {"root": "DATA", "splits": {"train": "tr"}, "val_fraction": 0.15, "val_split_by": "area", "val_balance_climate": True, "val_split_seed": 42}}
+        s_a = make_train_val_split(base_cfg, area_infos=areas)
+        cfg_b = copy.deepcopy(base_cfg)
+        cfg_b["seed"] = 999
+        s_b = make_train_val_split(cfg_b, area_infos=areas)
+        self.assertEqual(s_a.train_areas, s_b.train_areas)
+        self.assertEqual(s_a.val_areas, s_b.val_areas)
+
+        # Retrocompatibilità: senza val_split_seed usa cfg["seed"].
+        cfg_legacy = copy.deepcopy(base_cfg)
+        del cfg_legacy["data"]["val_split_seed"]
+        s_leg = make_train_val_split(cfg_legacy, area_infos=areas)
+        self.assertEqual(s_leg.val_areas, s_a.val_areas)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,9 +28,10 @@ def _build_parser() -> argparse.ArgumentParser:
     train = sub.add_parser("train", help="addestra il modello indicato in config.yaml")
     train.add_argument("--config", type=Path, default=None, help="file di configurazione (default: config.yaml)")
     train.add_argument("--dummy", action="store_true", help="usa batch sintetici invece dei dati in DATA/")
-    train.add_argument("--model", default=None, help="sovrascrive model.name (es. persistence, residual_mlp, gru_encdec, transformer)")
+    train.add_argument("--model", default=None, help="sovrascrive model.name (es. persistence, probabilistic_persistence, residual_mlp, gru_encdec, transformer)")
     train.add_argument("--name", default=None, help="sovrascrive output.experiment_name")
     train.add_argument("--epochs", type=int, default=None, help="sovrascrive training.epochs")
+    train.add_argument("--seed", type=int, default=None, help="sovrascrive seed in config.yaml (la partizione train/val resta fissa a data.val_split_seed)")
     train.add_argument("--output-dir", type=Path, default=None, help="cartella esatta degli output (default: runs/<name>)")
 
     ev = sub.add_parser("eval", help="valuta uno o più checkpoint su id / ood_s / ood_t (scala originale)")
@@ -41,6 +42,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--summary-dir", type=Path, default=None, help="cartella del riepilogo (default: runs/eval_summary)")
     ev.add_argument("--no-mase", action="store_true", help="non calcola la MASE (evita di caricare il train)")
     ev.add_argument("--no-plots", action="store_true", help="salta i grafici e le metriche per clima e stagione")
+    ev.add_argument("--save-preds", action="store_true", help="salva predizioni e metadati in <run>/eval/predictions_<split>.npz")
+    ev.add_argument("--calibrate-cqr", action="store_true", help="aggiunge la calibrazione post-hoc CQR stimata solo su val (<exp>+cqr)")
+    ev.add_argument("--ensemble", action="store_true", help="calcola anche l'ensemble (media dei quantili) dei checkpoint")
+    ev.add_argument("--ensemble-members", nargs="+", type=Path, default=None, help="sottoinsieme esplicito di checkpoint da combinare nell'ensemble (attiva --ensemble)")
+    ev.add_argument("--ensemble-name", default="ensemble", help="nome dell'esperimento ensemble nei report (default: ensemble)")
     return parser
 
 
@@ -55,6 +61,8 @@ def _run_train(args: argparse.Namespace) -> int:
         cfg["output"]["experiment_name"] = args.name
     if args.epochs is not None:
         cfg["training"]["epochs"] = args.epochs
+    if args.seed is not None:
+        cfg["seed"] = int(args.seed)
 
     if args.dummy:
         train_loader, val_loader = make_dummy_loaders(cfg)
@@ -84,6 +92,11 @@ def _run_eval(args: argparse.Namespace) -> int:
         summary_dir=args.summary_dir,
         use_mase=not args.no_mase,
         make_plots=not args.no_plots,
+        save_preds=args.save_preds,
+        calibrate_cqr=args.calibrate_cqr,
+        ensemble=args.ensemble,
+        ensemble_members=args.ensemble_members,
+        ensemble_name=args.ensemble_name,
     )
     return 0
 

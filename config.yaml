@@ -26,6 +26,8 @@ data:
   val_split_by: area
   # Bilancia lo split train/val per area su numero di campioni e classi climatiche di Köppen
   val_balance_climate: true
+  # Seme fisso per la partizione geografica train/val (resta invariata cambiando `seed` nei run multi-seed)
+  val_split_seed: 42
   num_workers: 0
 
 # -----------------------------------------------------------------------------
@@ -81,6 +83,7 @@ model:
       time_dim: 16            # dimensione della codifica sinusoidale dell'orizzonte (pari)
       use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
+      condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
     gru_encdec:
       hidden_dim: 96          # stato nascosto della GRU e della codifica temporale (pari)
       num_layers: 2           # strati ricorrenti in Encoder e Decoder
@@ -89,6 +92,7 @@ model:
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
       use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
+      condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
     transformer:
       d_model: 64             # dimensione dei token del Transformer (pari e divisibile per nhead)
       nhead: 4                # teste di attenzione
@@ -100,6 +104,7 @@ model:
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
       use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
       residual: true          # true: prevede la variazione rispetto a last_obs
+      condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
 
 # -----------------------------------------------------------------------------
 # Addestramento

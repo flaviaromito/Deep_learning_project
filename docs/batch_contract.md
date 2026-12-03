@@ -115,6 +115,10 @@ preds = model(batch)
    ```python
    preds = batch["last_obs"][:, None, :, None].expand(-1, 3, -1, 3)
    ```
+   E variante probabilistica (`ProbabilisticPersistenceModel`, zero parametri addestrabili via gradiente): stima sul solo `train` gli offset empirici dei quantili dei residui `(3, 3, Q)` salvandoli come buffer nel checkpoint:
+   ```python
+   preds = batch["last_obs"][:, None, :, None] + self.offsets[None, :, :, :]
+   ```
 3. **Modelli Encoder–Decoder (LSTM/GRU/Transformer/TFT)**:
    - Encoder su `(batch["history"], batch["history_mask"], batch["history_delta_t"], batch["history_padding_mask"])`.
    - Decoder su `(batch["future"], batch["future_mask"], batch["future_delta_t"], batch["future_padding_mask"])`.

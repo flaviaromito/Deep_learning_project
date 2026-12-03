@@ -258,6 +258,7 @@ class ResidualMLPBaseline(nn.Module):
         use_trend_features: bool = True,
         target_col_indices: Sequence[int] | None = None,
         residual: bool = True,
+        condition_on_last_obs: bool | None = None,
         init_spread: float = 0.5,
         delta_t_scale: float = DEFAULT_DELTA_T_SCALE,
     ) -> None:
@@ -290,7 +291,12 @@ class ResidualMLPBaseline(nn.Module):
         self.mlp = nn.Sequential(*layers)
 
         # Testa finale: 3 quantili ordinati per ciascuno dei 3 indici.
-        self.head = MonotonicQuantileHead(hidden_dim, residual=residual, init_spread=init_spread)
+        self.head = MonotonicQuantileHead(
+            hidden_dim,
+            residual=residual,
+            init_spread=init_spread,
+            condition_on_last_obs=condition_on_last_obs,
+        )
 
     def forward(self, batch: Mapping[str, Any]) -> torch.Tensor:
         history = batch["history"]

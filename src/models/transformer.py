@@ -129,6 +129,7 @@ class CrossAttentionForecaster(nn.Module):
         use_trend_features: bool = True,
         target_col_indices: Sequence[int] | None = None,
         residual: bool = True,
+        condition_on_last_obs: bool | None = None,
         init_spread: float = 0.5,
         delta_t_scale: float = DEFAULT_DELTA_T_SCALE,
     ) -> None:
@@ -202,7 +203,11 @@ class CrossAttentionForecaster(nn.Module):
         self.trend_norm = nn.LayerNorm(TREND_FEATURE_DIM) if self.use_trend_features else None
         head_in_dim = d_model + (TREND_FEATURE_DIM if self.use_trend_features else 0)
         self.head = MonotonicQuantileHead(
-            head_in_dim, residual=residual, init_spread=init_spread, head_hidden_dim=head_hidden_dim
+            head_in_dim,
+            residual=residual,
+            init_spread=init_spread,
+            head_hidden_dim=head_hidden_dim,
+            condition_on_last_obs=condition_on_last_obs,
         )
 
     @staticmethod

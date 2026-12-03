@@ -497,6 +497,32 @@ class TestBuildModel(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_model(cfg_typo)
 
+    def test_condition_on_last_obs_decoupled_from_residual_and_legacy_compatible(self) -> None:
+        cfg = copy.deepcopy(load_config())
+        num_features = infer_num_features(cfg)
+        batch = make_dummy_batch(batch_size=4, num_features=num_features)
+
+        for model_name in ("residual_mlp", "gru_encdec", "transformer"):
+            # Legacy: residual=False senza condition_on_last_obs -> resta disattivato (compatibilità checkpoint).
+            cfg_legacy = copy.deepcopy(cfg)
+            cfg_legacy["model"]["name"] = model_name
+            cfg_legacy["model"]["params"][model_name]["residual"] = False
+            cfg_legacy["model"]["params"][model_name].pop("condition_on_last_obs", None)
+            m_legacy = build_model(cfg_legacy, num_features).eval()
+            self.assertFalse(m_legacy.head.residual)
+            self.assertFalse(m_legacy.head.condition_on_last_obs)
+            validate_predictions(m_legacy(batch), batch_size=4, require_monotonic_quantiles=True)
+
+            # Disaccoppiato: residual=False + condition_on_last_obs=True.
+            cfg_decoupled = copy.deepcopy(cfg)
+            cfg_decoupled["model"]["name"] = model_name
+            cfg_decoupled["model"]["params"][model_name]["residual"] = False
+            cfg_decoupled["model"]["params"][model_name]["condition_on_last_obs"] = True
+            m_dec = build_model(cfg_decoupled, num_features).eval()
+            self.assertFalse(m_dec.head.residual)
+            self.assertTrue(m_dec.head.condition_on_last_obs)
+            validate_predictions(m_dec(batch), batch_size=4, require_monotonic_quantiles=True)
+
 
 class TestGatherTimeSteps(unittest.TestCase):
     def test_picks_the_requested_day_for_each_sample(self) -> None:
