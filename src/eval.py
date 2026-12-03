@@ -215,6 +215,10 @@ def save_predictions_npz(
         payload["last_obs_raw"] = np.asarray(last_obs_raw, dtype=np.float32)
     if pred_set.target_delta_t is not None:
         payload["target_delta_t"] = np.asarray(pred_set.target_delta_t, dtype=np.float32)
+    if pred_set.metadata is not None and pred_set.metadata.dates:
+        payload["forecast_date"] = np.asarray(
+            ["" if d is None else str(d) for d in pred_set.metadata.dates], dtype=str
+        )
     np.savez_compressed(out_path, **payload)
     return out_path
 
@@ -882,7 +886,7 @@ def run_evaluation(
                 loader_cache=loader_cache,
                 project_root=project_root,
                 verbose=verbose,
-                include_metadata=make_plots,
+                include_metadata=make_plots or save_preds,
             )
         return cached_outputs[resolved]
 
@@ -960,6 +964,8 @@ def run_evaluation(
             "quantiles": ref_meta["quantiles"],
         }
         ens_extra = {"members": [mo[0]["experiment"] for mo in member_outputs]}
+        ens_dir = out_dir / ensemble_name
+        ens_plots_dir = ens_dir / "plots" if make_plots else None
         ens_rep = _build_report_from_predictions(
             ens_meta,
             ens_preds,
@@ -968,8 +974,8 @@ def run_evaluation(
             mase_scale=mase_scale,
             extra_fields=ens_extra,
             verbose=verbose,
+            plots_dir=ens_plots_dir,
         )
-        ens_dir = out_dir / ensemble_name
         write_report(ens_rep, ens_dir / METRICS_FILE)
         if save_preds:
             _save_split_predictions(ens_dir, needed_splits, ens_preds, ref_sets, ref_last_obs)
@@ -983,6 +989,7 @@ def run_evaluation(
             ens_cqr_preds = {sp: apply_cqr_offsets(ens_preds[sp], ens_offsets) for sp in needed_splits}
             if verbose:
                 print(f"  [CQR stimato su val] {ensemble_name}+cqr")
+            ens_cqr_plots_dir = ens_dir / "plots_cqr" if make_plots else None
             ens_rep_cqr = _build_report_from_predictions(
                 ens_meta,
                 ens_cqr_preds,
@@ -992,6 +999,7 @@ def run_evaluation(
                 experiment_name=f"{ensemble_name}+cqr",
                 extra_fields={**ens_extra, "cqr_offsets": ens_offsets},
                 verbose=verbose,
+                plots_dir=ens_cqr_plots_dir,
             )
             write_report(ens_rep_cqr, ens_dir / METRICS_CQR_FILE)
             if save_preds:

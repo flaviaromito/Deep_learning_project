@@ -21,6 +21,7 @@ from src.config import load_config
 from src.contract import FEATURE_NAMES, N_DEFAULT_FEATURES, N_FUTURE, N_TARGETS, TARGET_NAMES, make_dummy_batch
 from src.dataset import build_dataloaders
 from src.eval import (
+    ForecastMetadata,
     PredictionSet,
     _forecast_season,
     _mae_by_group,
@@ -312,6 +313,12 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             sample_idx=np.arange(6, dtype=np.int64),
             last_obs=rng.uniform(0.0, 0.8, size=(6, 3)),
             target_delta_t=np.tile(np.array([[5.0, 10.0, 15.0]]), (6, 1)),
+            metadata=ForecastMetadata(
+                climates=["Csa"] * 6,
+                dates=["2021-05-01", "2021-06-15", None, "2022-07-10", "2022-08-01", "2022-09-01"],
+                sample_indices=np.arange(6, dtype=np.int64),
+                target_days=np.tile(np.array([[5, 10, 15]]), (6, 1)),
+            ),
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = save_predictions_npz(Path(tmp) / "preds.npz", preds_raw, ps, last_obs_raw=ps.last_obs)
@@ -320,6 +327,10 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             np.testing.assert_array_equal(loaded["areas"], np.array(["A1"] * 6))
             np.testing.assert_array_equal(loaded["sample_idx"], np.arange(6, dtype=np.int64))
             np.testing.assert_allclose(loaded["last_obs_raw"], ps.last_obs.astype(np.float32))
+            np.testing.assert_array_equal(
+                loaded["forecast_date"],
+                np.array(["2021-05-01", "2021-06-15", "", "2022-07-10", "2022-08-01", "2022-09-01"]),
+            )
 
     def test_run_evaluation_end_to_end_save_preds_cqr_and_ensemble(self) -> None:
         rng = np.random.default_rng(5)
@@ -333,6 +344,7 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             target_masks = np.zeros((n, N_FUTURE, N_TARGETS), dtype=bool)
             positions = np.empty((n, N_FUTURE), dtype=np.int64)
             climates = np.array(["Csa"] * n)
+            h_ts = np.empty(n, dtype=object)
             for i in range(n):
                 lh, lf = 12, 16
                 h = rng.normal(1.0, 0.5, size=(lh, N_DEFAULT_FEATURES)).astype(np.float32)
@@ -347,10 +359,12 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
                 f[fm] = np.nan
                 positions[i] = [4, 9, 15]
                 h_arr[i], hm_arr[i], f_arr[i], fm_arr[i] = h, hm, f, fm
+                h_ts[i] = np.array([f"2021-06-{d + 1:02d}" for d in range(lh)])
             np.savez(
                 dir_path / f"{area_name}.npz",
                 history=h_arr, history_mask=hm_arr, future=f_arr, future_mask=fm_arr,
-                target=targets, target_mask=target_masks, future_target_positions=positions, climate=climates,
+                target=targets, target_mask=target_masks, future_target_positions=positions,
+                climate=climates, history_timestamps=h_ts,
             )
             meta = {
                 "area": area_name,
@@ -427,6 +441,11 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             self.assertTrue((sum_dir / "ens_test" / "metrics.json").is_file())
             self.assertTrue((sum_dir / "ens_test" / "metrics_cqr.json").is_file())
             self.assertTrue((sum_dir / "ens_test" / "predictions_id.npz").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "plots" / "id" / "coverage.png").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "plots" / "id" / "prediction_intervals.png").is_file())
+            self.assertTrue((sum_dir / "ens_test" / "plots_cqr" / "id" / "coverage.png").is_file())
+            ens_npz = load_predictions_npz(sum_dir / "ens_test" / "predictions_id.npz")
+            np.testing.assert_array_equal(ens_npz["forecast_date"], np.array(["2021-06-12"] * 8))
             with open(sum_dir / "summary.csv", encoding="utf-8") as f:
                 self.assertEqual(len(list(csv.DictReader(f))), 6 * 4)
 
