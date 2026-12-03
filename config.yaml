@@ -42,9 +42,9 @@ preprocessing:
   dynamic_padding: true         # padding alla lunghezza massima del batch
   use_climate: false            # fisso a false: 100% "unknown" su ood_s
   use_future_meteo: true        # false solo per ablation senza meteo futuro
-  drop_features: []             # es. ["wind"] per ablation
+  drop_features: [wind]         # rimossa dopo ablazione multi-seed su val (bug 52% zeri in history vs 26% negativi in future)
   add_delta_t: true             # feature temporali Δt rispetto a t0 e ai future_target_positions
-  mask_wind_zeros: true         # tratta wind == 0.0 come mancante (stazioni E-OBS assenti in 32/84 aree train)
+  mask_wind_zeros: false        # disattivato perché wind è già rimossa in drop_features
   domain_features:              # feature biofisiche della clorofilla e agrometeo ([] per disattivare in ablation)
     - vpd
     - gdd
@@ -85,9 +85,9 @@ model:
       residual: true          # true: prevede la variazione rispetto a last_obs
       condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
     gru_encdec:
-      hidden_dim: 96          # stato nascosto della GRU e della codifica temporale (pari)
+      hidden_dim: 64          # stato nascosto della GRU e della codifica temporale (pari; ridotto da 96 per limitare overfitting)
       num_layers: 2           # strati ricorrenti in Encoder e Decoder
-      dropout: 0.15
+      dropout: 0.25
       bidirectional_encoder: true  # BiGRU su history (tutta nota a t0); Decoder sempre causale
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
       use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])

@@ -244,7 +244,9 @@ class TestTrain(unittest.TestCase):
     def test_works_with_dropped_feature(self) -> None:
         cfg = _cfg(epochs=2)
         base_f = infer_num_features(cfg)
-        cfg["preprocessing"]["drop_features"] = ["wind"]
+        existing = list(cfg["preprocessing"].get("drop_features", []))
+        extra = "rainfall" if "rainfall" not in existing else "pressure"
+        cfg["preprocessing"]["drop_features"] = existing + [extra]
         train_loader, val_loader = _loaders(cfg)
         self.assertEqual(train_loader[0]["history"].shape[-1], base_f - 1)
         result = train(cfg, train_loader, val_loader, save=False, verbose=False)

@@ -151,9 +151,13 @@ class TestPreprocessingConfig(unittest.TestCase):
         self.assertTrue(prep.dynamic_padding)
         self.assertFalse(prep.use_climate)
         self.assertTrue(prep.use_future_meteo)
-        self.assertTrue(prep.mask_wind_zeros)
+        self.assertEqual(prep.drop_features, ("wind",))
+        self.assertFalse(prep.mask_wind_zeros)
         self.assertEqual(prep.domain_features, DOMAIN_FEATURE_NAMES)
-        self.assertEqual(prep.num_features, N_DEFAULT_FEATURES + len(DOMAIN_FEATURE_NAMES))
+        self.assertEqual(
+            prep.num_features,
+            N_DEFAULT_FEATURES - len(prep.drop_features) + len(DOMAIN_FEATURE_NAMES),
+        )
 
     def test_rejects_invalid_invariants(self) -> None:
         with self.assertRaises(ValueError):
