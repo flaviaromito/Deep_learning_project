@@ -168,7 +168,7 @@ Tutti gli iperparametri e i percorsi del progetto sono centralizzati nel file [`
 
 - **`seed`**: seme per la riproducibilità degli esperimenti.
 - **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), frazione e criterio di validazione (`val_fraction`, `val_split_by`, `val_balance_climate`, `val_split_seed` per mantenere fissa la partizione geografica anche nei run multi-seed), `num_workers`.
-- **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features`, `add_delta_t`, `mask_wind_zeros` (mascheramento degli zeri anomali del vento) e `domain_features` (10 feature biofisiche della clorofilla e agrometeo derivate). Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5, e lo studio fisico è in [`docs/domain_eda.md`](docs/domain_eda.md).
+- **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features` (default attuale `["wind"]` promosso dopo validazione multi-seed su `val`, `F = 30`), `add_delta_t`, `mask_wind_zeros` (default `false` perché `wind` è già rimossa) e `domain_features` (10 feature biofisiche della clorofilla e agrometeo derivate). Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5, e lo studio fisico è in [`docs/domain_eda.md`](docs/domain_eda.md).
 - **`task`**: vincoli fissati dalla traccia (`targets`, `n_past`, `n_future`, `quantiles`) — **da non modificare**.
 - **`model`**: modello da usare (`name`: `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec` oppure `transformer`) e parametri di ciascun modello nel blocco `params.<nome>` (tra cui `condition_on_last_obs` per controllare la skip-connection di `last_obs` sulla testa indipendentemente da `residual`). Viene letto solo il blocco del modello scelto, quindi per cambiare modello basta cambiare `name`.
 - **`training`**: epoche, `batch_size`, `learning_rate`, `weight_decay`, `optimizer` (`adam`, `adamw`, `sgd`), `scheduler` (`cosine`, `plateau`, `none`, con `plateau_factor` e `plateau_patience` per `plateau`), `gradient_clip`, `early_stopping_patience` (con `null` si disattivano clipping ed early stopping), `loss` (default `pinball`), `coupling_weight` (penalità opzionale su NDVI/GNDVI solo in training; la validazione usa sempre Pinball pura; default `0.0` = spenta) e `device` (`auto` = `cuda → mps → cpu`, `cpu`, `cuda`, `mps`).
@@ -235,7 +235,7 @@ python -m unittest discover tests
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
 │   ├── eval.py                 # valutazione, CQR post-hoc su val, ensemble e summary     [fatto]
-│   ├── eval_plots.py           # grafici di training e diagnostica della valutazione
+│   ├── eval_plots.py           # grafici di training e diagnostica (incluso ensemble)   [fatto]
 │   └── models/                 # architetture (baseline, RNN, Transformer)               [fatto]
 │       ├── __init__.py         # registro dei modelli e build_model(cfg)                 [fatto]
 │       ├── baselines.py        # persistenza, persistenza probabilistica e ResidualMLP   [fatto]
@@ -334,9 +334,9 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 
 - **Saturazione di Beer-Lambert e indici spettrali derivati (*Gitelson et al., 1996, 2003*)**: nel `train`, sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.7%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+11.0%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.565$.
 - **Inversione fenologica Nord–Sud già interna al `train` e driver fisiologici (*FAO-56; Porter & Gawith, 1999*)**: dentro il `train` la variazione primaverile di clorofilla ha segno opposto a parità di `day_of_year` tra climi mediterranei/semi-aridi (`Csa + BSk`, 57.2% del `train`, già in senescenza ad aprile–maggio) e climi temperati/continentali/boreali (`Cfb + Dfb + Dfc`, 36.3% del `train`, in pieno *green-up*). Poiché `climate` non è utilizzabile in input su regioni inedite, per disambiguare il calendario astronomico vengono affiancati gli indicatori fisiologici canonici dei cereali: **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (equazione di Tetens su $T_{\text{avg}}$ e umidità relativa, miglior predittore meteo singolo sulle colture attive del `train` con $\rho = -0.282$ su $\Delta\text{GNDVI}$ e fino a $\rho = -0.288$ valutato a $T_{\max}$).
-- **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 34.0% delle finestre del `train` il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre già all'interno del `train` 32 aree su 84 presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestito tramite `mask_wind_zeros: true`.
+- **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 34.0% delle finestre del `train` il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre già all'interno del `train` 32 aree su 84 presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestibile tramite `mask_wind_zeros: true` ma superato dalla rimozione completa (`drop_features: [wind]`, `mask_wind_zeros: false`, `F = 30`) promossa dopo la validazione multi-seed su `val`.
 
-> Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la loro inclusione definitiva rispetto alle sole 21 feature grezze ($F = 31$ vs $F = 21$) viene decisa tramite ablation study sul sottoinsieme di validazione `val`.
+> Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la configurazione promossa dopo gli esperimenti su `val` è `F = 30` (20 feature grezze senza `wind` + 10 feature di dominio), mentre resta da completare l'ablation pulita senza pendenze (`domain_features: []` + `use_trend_features: false`).
 
 ---
 
@@ -369,7 +369,7 @@ Le baseline sono in [`src/models/baselines.py`](src/models/baselines.py) e si sc
 
 ### Modelli principali
 
-- **Modello A — Encoder–Decoder GRU** (`gru_encdec` in [`src/models/rnn.py`](src/models/rnn.py)): legge passato e futuro giorno per giorno (`BiGRU` su `history`, `GRU` causale su `future`) gestendo lunghezze variabili con `pack_padded_sequence`, e prevede i 3 quantili nei giorni `future_target_positions`.
+- **Modello A — Encoder–Decoder GRU** (`gru_encdec` in [`src/models/rnn.py`](src/models/rnn.py)): legge passato e futuro giorno per giorno (`BiGRU` su `history`, `GRU` causale su `future`) gestendo lunghezze variabili con `pack_padded_sequence`, e prevede i 3 quantili nei giorni `future_target_positions` (default aggiornati in `config.yaml`: `hidden_dim: 64`, `dropout: 0.25` per contenere l'overfitting osservato con `hidden_dim: 96`).
 - **Modello B — Transformer con Cross-Attention** (`transformer` in [`src/models/transformer.py`](src/models/transformer.py)): Encoder Transformer su `history` e Decoder causale su `future` con cross-attention verso la storia passata, ingresso con gating stile TFT (`GLU`, disattivabile con `use_gating: false` per ablation) e `key_padding_mask` nativa sui giorni di padding.
 
 ### Training loop
@@ -425,7 +425,7 @@ python main.py eval runs/residual_mlp_f31/best.pt runs/transformer_f31/best.pt r
 Opzioni principali di `main.py eval`:
 - `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t` e `forecast_date` (pronti per analisi errori ed ensemble).
 - `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (correzione a campione finito, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
-- `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$).
+- `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$); salvo `--no-plots`, genera automaticamente anche i grafici diagnostici in `<summary_dir>/<ensemble_name>/plots/` (e `plots_cqr/` con `--calibrate-cqr`).
 
 ---
 
@@ -449,7 +449,7 @@ Il comando accetta anche più checkpoint e li confronta in `runs/eval_summary/su
 | `<split>/mae_by_season.png` | MAE della mediana per indice e stagione meteorologica alla data di fine storico |
 | `<split>/prediction_intervals.png` | Osservazioni, mediana prevista e banda q10–q90 nei giorni effettivi dei target, su un massimo di tre finestre campionate con seme fisso |
 
-Il MAE per gruppo è calcolato sulla scala originale, sui target validi dei tre step. Nei grafici `n` indica il numero di finestre nel gruppo. Il JSON riporta anche il numero di target validi per indice. Per `ood_s`, il confronto tra gruppi è disponibile per stagione. Una nota nel riepilogo segnala che la classe climatica è sconosciuta per il 100% delle finestre.
+Il MAE per gruppo è calcolato sulla scala originale, sui target validi dei tre step. Nei grafici `n` indica il numero di finestre nel gruppo. Il JSON riporta anche il numero di target validi per indice. Per `ood_s`, il confronto tra gruppi è disponibile per stagione. Una nota nel riepilogo segnala che la classe climatica è sconosciuta per il 100% delle finestre. Gli stessi grafici per split (`coverage.png`, `mae_by_climate.png`, `mae_by_season.png`, `prediction_intervals.png`) vengono salvati automaticamente anche per l'ensemble in `<summary_dir>/<ensemble_name>/plots/` (e `plots_cqr/` con `--calibrate-cqr`).
 
 Usa `--splits id` per valutare solo lo split ID o `--no-plots` per esportare solo le metriche e le tabelle standard.
 
@@ -482,16 +482,23 @@ Usa `--splits id` per valutare solo lo split ID o `--no-plots` per esportare sol
 - **Differenze `f31` vs `f21`, `no_gating`, `no_residual`**: oscillazioni nell'ordine di `0.5%–2%` su un singolo seed (`f21` mantiene comunque attive le 24 feature interne di trend). La decisione sui default definitivi richiede la stima della deviazione standard tra più seed su `val` (senza *test-set peeking*).
 - **Diagnostica CQR ed Ensemble sui checkpoint esistenti**: stimando CQR solo su `val`, la copertura sale a `0.800` su `val` e migliora di `+2–3` punti sui modelli base (`id ~0.764`, `ood_t ~0.746`, `ood_s ~0.732–0.748`), ma non raggiunge l'80% sui test a causa dello shift tra `val` (`dt3` medio `19.0` gg, MAE persistenza `0.0538`) e i test (`dt3 = 22.7–26.0` gg, MAE persistenza `0.0693–0.0920`). L'ensemble quantile-per-quantile (`MLP + Transformer + GRU`) riduce invece MAE/CRPS di `~3–5%` migliorando anche la copertura su tutti gli split.
 
+### Validazione multi-seed su `val` e promozione dei default (`runs/eval_step2_val/` e `runs/eval_step3_val/`)
+
+- **Rumore multi-seed (`residual_mlp_f31`, 3 seed `42/43/44`)**: `best_val_loss` in `0.06276–0.06328`, `MAE` `0.0367–0.0370`, `Pinball` `0.0122–0.0123`, `CRPS` `0.0245–0.0247`, `Copertura 80%` `0.769–0.773`.
+- **`drop_features: [wind]` (`mask_wind_zeros: false`, 3 seed su MLP)**: miglioramento su tutti e 3 i seed (`best_val_loss` `0.06255–0.06280`, `MAE` `0.0366–0.0368`, `CRPS` `0.0244–0.0245`, `Copertura 80%` `0.779–0.787`) → **promosso a default in `config.yaml` (`F = 30`)**.
+- **`gru_encdec` ridimensionata (`hidden_dim: 64`, `dropout: 0.25`, `seed 42`)**: riduce l'overfitting rispetto a `hidden_dim: 96` (`best_epoch 19/29`, `train 0.06099` vs `val 0.06338`, `Copertura 80%` da `0.762` a `0.772` su `val`) → **promosso a default in `config.yaml`**.
+- **`residual: false + condition_on_last_obs: true` (3 seed su MLP)**: nessun guadagno su `val` (`best_val_loss` `0.06279–0.06303`, `MAE` `0.0367–0.0369`, `Copertura 80%` `0.766–0.782`) → mantenuto `residual: true`.
+
 ---
 
 ## 9. Punti aperti
 
 - [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri (dichiarando nella relazione l'overlap temporale `train`–`id` fino al `30/05/2020`).
 - [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`, con `val_split_seed` indipendente dal seed di training).
-- [x] **Script di valutazione, CQR ed Ensemble** (`src/eval.py` e `python main.py eval`): report completo e grafici su `val` / `id` / `ood_s` / `ood_t`, baseline `probabilistic_persistence`, salvataggio predizioni, CQR su `val` e ensemble dei quantili.
+- [x] **Script di valutazione, CQR, Ensemble e Grafici** (`src/eval.py`, `src/eval_plots.py` e `python main.py eval`): report completo e grafici per split anche per l'ensemble (`plots/` e `plots_cqr/`), baseline `probabilistic_persistence`, salvataggio predizioni con `forecast_date`, CQR su `val` ed ensemble dei quantili.
 - [x] **Definizione di MASE** fissata sul MAE della persistenza sull'intero `train` (`runs/mase_scale_train.json`: NDVI `0.0610`, GNDVI `0.0498`, EVI `0.0557`).
 - [x] **Versioni di Python e delle librerie**: verificate coerenti tra `requirements.txt` e `.venv` (Python `3.14.0`, `torch==2.15.0`, `numpy==2.5.5`, `pandas==3.1.1`, `scipy==1.18.1`, `scikit-learn==1.9.1`, `matplotlib==3.11.2`, `seaborn==0.13.2`, `tqdm==4.70.1`, `pyyaml==6.0.3`).
-- [ ] **Misura del rumore multi-seed su `val`** (3–5 seed su `residual_mlp`) per avere una soglia statistica prima di cambiare i default.
-- [ ] **Validazione su `val` (un intervento alla volta)**: rimozione `wind` (`drop_features: ["wind"]`, `mask_wind_zeros: false`), GRU ridimensionata (`hidden_dim: 64`, `dropout: 0.25`) e confronto pulito `residual: false + condition_on_last_obs: true`.
-- [ ] **Ablation mancanti** (su MLP multi-seed): `use_future_meteo: false`, zero pendenze (`use_trend_features: false` + `domain_features: []`), `add_delta_t: false` e `coupling_weight: 0.1`.
-- [ ] **Valutazione finale unificata** (modelli finali + baseline + CQR + ensemble) e **error analysis per regime e indice** per relazione e slide (12 minuti).
+- [x] **Misura del rumore multi-seed su `val`** (3 seed su `residual_mlp_f31`) e **validazione su `val` dei singoli interventi**: promossi in `config.yaml` `drop_features: [wind]` (`mask_wind_zeros: false`, `F = 30`) e `gru_encdec` (`hidden_dim: 64`, `dropout: 0.25`); scartato il passaggio a `residual: false + condition_on_last_obs: true`.
+- [ ] **Training finale sui nuovi default `F = 30`**: addestrare `gru_encdec` (`h64/d25`) e completare `transformer` (`residual_mlp` già completato su 3 seed).
+- [ ] **Ablation mancanti** (su `residual_mlp`, `F = 30`): `use_future_meteo: false`, zero pendenze (`use_trend_features: false` + `domain_features: []`), `add_delta_t: false` e `coupling_weight: 0.1`.
+- [ ] **Valutazione finale unificata** (modelli finali `F = 30` + baseline + CQR + ensemble + grafici), **error analysis** per regime, orizzonte e indice, e preparazione delle **slide `.pptx`** (12 minuti).

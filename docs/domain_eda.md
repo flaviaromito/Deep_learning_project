@@ -103,13 +103,13 @@ Sebbene i target siano filtrati come *clear-sky*, nel **34.0%** delle finestre d
 
 ### 5.2 Diagnosi dell'anomalia `wind == 0` dentro il `train`
 - Già all'interno del solo `train`, la distribuzione spaziale del vento è nettamente bimodale: **32 aree su 84** hanno `wind == 0.0` in **>95% dei giorni**, mentre le restanti **52 aree del `train`** mostrano velocità del vento fisiologiche positive (portando la media aggregata di zeri al 52.3% sul `train`).
-- Su griglie giornaliere E-OBS a scala di 2.5 km, una serie interamente identica a `0.0000 m/s` per anni interi identifica univocamente **stazioni anemometriche assenti nella griglia E-OBS pre-2020 codificate con `0.0` anziché `NaN`**, non assenza fisica di vento. Trattare `wind == 0.0` come mancante (`mask_wind_zeros: true`, `mask = True`) o valutarne la rimozione in validazione (`drop_features: ["wind"]`) corregge l'artefatto alla radice usando unicamente informazioni del `train`.
+- Su griglie giornaliere E-OBS a scala di 2.5 km, una serie interamente identica a `0.0000 m/s` per anni interi identifica univocamente **stazioni anemometriche assenti nella griglia E-OBS pre-2020 codificate con `0.0` anziché `NaN`**, non assenza fisica di vento. Trattare `wind == 0.0` come mancante (`mask_wind_zeros: true`, `mask = True`) o valutarne la rimozione in validazione (`drop_features: ["wind"]`) corregge l'artefatto alla radice usando unicamente informazioni del `train`. *(Aggiornamento post-validazione su `val`: la validazione multi-seed ha promosso la rimozione completa `drop_features: [wind]` con `mask_wind_zeros: false` come default in `config.yaml`, anche perché il rumore sintetico in `future` porta `wind < 0.0` al `26.19%` nel `train`.)*
 
 ---
 
 ## 6. Sintesi delle Scelte Progettuali (Derivate Esclusivamente da `train` e Letteratura)
 
-> Tutte le feature derivate sono modulari e disattivabili da `config.yaml` (`domain_features: []`, `mask_wind_zeros: false`): la loro effettiva adozione nel modello finale è subordinata ad **ablation study esclusivamente sullo split di validazione interno (`val`)**.
+> Tutte le feature derivate sono modulari e disattivabili da `config.yaml` (`domain_features: []`, `mask_wind_zeros: false`): la loro effettiva adozione nel modello finale è subordinata ad **ablation study esclusivamente sullo split di validazione interno (`val`)** (concluso per `wind` con la promozione di `drop_features: [wind]`; restano da completare le ablation residue su `domain_features`).
 
 | Evidenza da letteratura e solo `train` | Scelta progettuale sottoposta ad ablation su `val` |
 |---|---|
@@ -118,7 +118,7 @@ Sebbene i target siano filtrati come *clear-sky*, nel **34.0%** delle finestre d
 | Risposta integrata del sistema suolo–pianta–clorofilla | Privilegiare architetture sequenziali causali end-to-end mask-aware (con `delta_t` continuo) rispetto a semplici medie temporali. |
 | Rapporto di asimmetria dei quantili nel `train` da `0.35×` a `2.17×` al crescere di $V(t_0)$ | Condizionare la previsione residua e la testa `MonotonicQuantileHead` su `last_obs` e `target_delta_t`. |
 | Rimbalzo ottico da cirri/ombre residue a $t_0$ (`clouds_t0 > 0` nel 34% del `train`) | Includere `cloud_cover_total` e le pendenze storiche clear-sky (`*_slope_clear_sky`) per separare senescenza reale da attenuazione atmosferica. |
-| Bimodalità di `wind == 0` in 32/84 aree del `train` (>95% di zeri) vs 52/84 aree con sensore attivo | Mascherare `wind == 0` come mancante (`mask_wind_zeros: true`) e confrontarlo su `val` contro `drop_features: ["wind"]`. |
+| Bimodalità di `wind == 0` in 32/84 aree del `train` (>95% di zeri) vs 52/84 aree con sensore attivo | Confrontato su `val` `mask_wind_zeros: true` vs `drop_features: ["wind"]` → **promosso `drop_features: [wind]` (`mask_wind_zeros: false`)** su 3 seed. |
 
 ---
 
