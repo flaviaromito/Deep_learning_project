@@ -221,11 +221,13 @@ python -m unittest discover tests
 .
 ├── config.yaml                 # configurazione unica (iperparametri e percorsi)         [fatto]
 ├── configs/
-│   └── train_crop60_tiles.txt  # elenco delle 31 aree train con crop >= 60%            [fatto]
+│   ├── train_crop60_tiles.txt  # elenco delle 31 aree train con crop >= 60%            [fatto]
+│   └── ablations_crop60/       # 7 configurazioni YAML per gli studi ablativi          [fatto]
 ├── requirements.txt            # dipendenze con versioni fissate                         [fatto]
 ├── main.py                     # punto di ingresso (comandi train ed eval)               [fatto]
 ├── docs/
 │   ├── Traccia.pdf             # traccia ufficiale del progetto                          [fatto]
+│   ├── ablations.md            # studio ablativo completo (input, architettura, CQR, ensemble) [fatto]
 │   ├── batch_contract.md       # specifica del batch e dell'interfaccia modello–pipeline [fatto]
 │   ├── domain_eda.md           # studio biofisico sulla clorofilla e driver agrometeo    [fatto]
 │   └── eda_report.pdf          # report completo dell'EDA strutturale                    [fatto]
@@ -499,7 +501,16 @@ Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([
 **Principali evidenze:**
 - `ensemble_3seeds+cqr` batte la persistenza del **24–27% su MASE** (`0.728–0.758`), migliora Pinball e CRPS del **~31–34%** rispetto a `probabilistic_persistence`, e supera ogni singola architettura su tutti e 4 gli split.
 - La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate portando la copertura all'80% esattamente a `~0.80` su `val` e recuperando `+3/+5` punti su `id`, `ood_s` e `ood_t` (`0.754–0.783`, con scarto residuo legato allo shift di orizzonte `dt3` e all'anomalia estiva `ood_t`).
-- I default `F = 30` (`drop_features: [wind]`) e `gru_encdec` (`hidden_dim: 64`, `dropout: 0.25`) erano stati promossi su `val` nelle prove preliminari e saranno ri-verificati formalmente con la suite di ablation dedicata sulle 31 aree.
+- Le scelte `F = 30` (`drop_features: [wind]`), `coupling_weight: 0.0`, il contributo del meteo futuro, delle feature biofisiche/trend e del gating GLU sono state verificate formalmente sulle 31 aree nella suite ablativa dedicata.
+
+### Studio ablativo
+
+Tutte le tabelle complete e l'analisi dettagliata sono raccolte in [`docs/ablations.md`](docs/ablations.md) (configurazioni in `configs/ablations_crop60/`, valutazione in `runs/eval_summary_ablations/summary.md`):
+
+- **Meteo futuro (`use_future_meteo: false`)**: è il segnale singolo più importante (`MASE` su `id` `0.754 → 0.812`, `ood_t` `0.776 → 0.827`, `ood_s` `0.755 → 0.791`) nonostante il rumore sintetico sulle covariate future.
+- **Feature di dominio e trend interni (`domain_features: []`, `use_trend_features: false`)**: secondo impatto più netto (`id` `0.754 → 0.798`, `ood_t` `0.776 → 0.817`, `val` `0.713 → 0.748`).
+- **Esclusione del vento e coupling**: mantenere `wind` (`id` `0.766` vs `0.754`) o attivare `coupling_weight: 0.1` (`val` `0.732` vs `0.713`, `id` `0.772` vs `0.754`) peggiora sistematicamente rispetto ai default `config.yaml`.
+- **Codifica `Δt`, residualità e gating GLU**: rimuovere `Δt` o la predizione residuale riduce la copertura 80% (`-1.2` / `-2.6` pp) e peggiora `id`/`ood_t`; sul `transformer` togliere il gating GLU rallenta la convergenza (`17` vs `11` epoche) e riduce la copertura 80% pre-CQR di `4–5` pp su tutti gli split.
 
 ---
 
@@ -510,5 +521,5 @@ Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([
 - [x] **EDA e Domain EDA aggiornate sul train filtrato**: `python -m src.eda` e `python -m src.domain_eda` rieseguiti sulle 31 aree (`55.298` finestre).
 - [x] **Training multi-seed (`42/43/44`) e valutazione finale**: completati `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec`, `transformer`, CQR su `val` ed `ensemble_3seeds` (9 modelli neurali).
 - [x] **Versioni di Python e delle librerie**: `requirements.txt` e suite di **145 unit test** verdi (`python -m unittest discover tests`).
-- [ ] **Suite di ablation sulle 31 aree** (su `residual_mlp`, più verifiche mirate opzionali): `use_future_meteo: false`, senza feature di dominio/pendenze, `add_delta_t: false`, `drop_features: []` (`wind` mantenuto), `residual: false`, `coupling_weight: 0.1`.
+- [x] **Suite di ablation sulle 31 aree**: completate le 6 varianti su `residual_mlp` + gating GLU su `transformer` + analisi CQR/ensemble in [`docs/ablations.md`](docs/ablations.md) (`configs/ablations_crop60/`).
 - [ ] **Error analysis finale** (per regime, orizzonte reale `target_delta_t`, indice e stagione) e preparazione delle **slide `.pptx`** (12 minuti).
