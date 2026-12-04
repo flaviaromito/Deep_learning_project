@@ -746,6 +746,7 @@ class AreaInfo:
     area: str
     n_samples: int
     climate_counts: dict[str, int]
+    global_offset: int | None = None
 
     @property
     def dominant_climate(self) -> str:
@@ -806,7 +807,54 @@ class TrainValSplit:
         return "\n".join(lines)
 
 
-def collect_area_infos(split_dir: str | Path) -> list[AreaInfo]:
+def load_area_list(path: str | Path) -> tuple[str, ...]:
+    """Carica un elenco di nomi di area da un file di testo (ignora righe vuote e commenti `#`)."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"File elenco aree non trovato: {file_path}")
+    areas: list[str] = []
+    seen: set[str] = set()
+    with open(file_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if line not in seen:
+                seen.add(line)
+                areas.append(line)
+    if not areas:
+        raise ValueError(f"Il file elenco aree '{file_path}' non contiene alcuna area valida.")
+    return tuple(areas)
+
+
+def resolve_train_areas(
+    cfg: Mapping[str, Any],
+    *,
+    project_root: Path = PROJECT_ROOT,
+) -> tuple[str, ...] | None:
+    """Risolve l'eventuale filtro di aree per il solo split di train da `config.yaml`."""
+    data_cfg = cfg.get("data") or {}
+    train_areas = data_cfg.get("train_areas")
+    train_areas_file = data_cfg.get("train_areas_file")
+    if train_areas is not None and train_areas_file is not None:
+        raise ValueError("Specificare solo uno tra `data.train_areas` e `data.train_areas_file`, non entrambi.")
+    if train_areas is not None:
+        areas = tuple(dict.fromkeys(str(a).strip() for a in train_areas if str(a).strip()))
+        if not areas:
+            raise ValueError("`data.train_areas` non può essere vuoto.")
+        return areas
+    if train_areas_file is not None:
+        raw_path = Path(str(train_areas_file))
+        resolved = raw_path if raw_path.is_absolute() else Path(project_root) / raw_path
+        return load_area_list(resolved)
+    return None
+
+
+def collect_area_infos(
+    split_dir: str | Path,
+    *,
+    allowed_areas: Sequence[str] | None = None,
+) -> list[AreaInfo]:
     """Legge i file `<area>.json` di uno split e raccoglie conteggi per area e clima."""
     split_path = Path(split_dir)
     if not split_path.is_dir():
@@ -816,26 +864,38 @@ def collect_area_infos(split_dir: str | Path) -> list[AreaInfo]:
     if not json_files:
         raise ValueError(f"Nessun file metadati <area>.json trovato in {split_path}")
 
+    allowed_set = set(allowed_areas) if allowed_areas is not None else None
+    if allowed_set is not None:
+        available = {jf.stem for jf in json_files}
+        missing = sorted(allowed_set - available)
+        if missing:
+            raise ValueError(f"Aree richieste non presenti in {split_path}: {missing}")
+
     infos: list[AreaInfo] = []
+    global_cursor = 0
     for jf in json_files:
         with open(jf, "r", encoding="utf-8") as f:
             meta = json.load(f)
         records = meta.get("metadata_records", [])
-        clim_counts = dict(Counter(str(r.get("climate", "unknown")) for r in records))
-        infos.append(
-            AreaInfo(
-                area=jf.stem,
-                n_samples=len(records),
-                climate_counts=clim_counts,
+        n_samples = len(records)
+        if allowed_set is None or jf.stem in allowed_set:
+            clim_counts = dict(Counter(str(r.get("climate", "unknown")) for r in records))
+            infos.append(
+                AreaInfo(
+                    area=jf.stem,
+                    n_samples=n_samples,
+                    climate_counts=clim_counts,
+                    global_offset=global_cursor,
+                )
             )
-        )
+        global_cursor += n_samples
     return infos
 
 
 def split_areas_balanced(
     area_infos: Sequence[AreaInfo],
     *,
-    val_fraction: float = 0.15,
+    val_fraction: float = 0.20,
     balance_climate: bool = True,
     seed: int = 42,
     n_restarts: int = 24,
@@ -1051,7 +1111,7 @@ def split_areas_balanced(
 def split_samples_random(
     area_infos: Sequence[AreaInfo],
     *,
-    val_fraction: float = 0.15,
+    val_fraction: float = 0.20,
     seed: int = 42,
 ) -> TrainValSplit:
     """Split casuale deterministico a livello di campione (`val_split_by: "random"`)."""
@@ -1063,11 +1123,24 @@ def split_samples_random(
     if total_samples < 2:
         raise ValueError("Servono almeno 2 campioni per eseguire uno split random.")
 
+    if all(a.global_offset is not None for a in areas):
+        candidate_indices = np.concatenate(
+            [
+                np.arange(int(a.global_offset), int(a.global_offset) + a.n_samples, dtype=np.int64)
+                for a in areas
+                if a.n_samples > 0
+            ]
+        )
+    else:
+        candidate_indices = np.arange(total_samples, dtype=np.int64)
+
     n_val = max(1, min(total_samples - 1, int(round(total_samples * val_fraction))))
     rng = np.random.default_rng(seed)
     perm = rng.permutation(total_samples)
-    val_indices = np.sort(perm[:n_val])
-    train_indices = np.sort(perm[n_val:])
+    val_pos = np.sort(perm[:n_val])
+    train_pos = np.sort(perm[n_val:])
+    val_indices = np.sort(candidate_indices[val_pos])
+    train_indices = np.sort(candidate_indices[train_pos])
 
     # Stima esatta dei climi se ciascuna area ha un solo clima, altrimenti conteggio totale
     all_areas = tuple(a.area for a in areas)
@@ -1080,8 +1153,8 @@ def split_samples_random(
             for c, cnt in sorted(a.climate_counts.items()):
                 sample_climates.extend([c] * cnt)
 
-    train_clim = dict(Counter(sample_climates[i] for i in train_indices))
-    val_clim = dict(Counter(sample_climates[i] for i in val_indices))
+    train_clim = dict(Counter(sample_climates[i] for i in train_pos))
+    val_clim = dict(Counter(sample_climates[i] for i in val_pos))
 
     return TrainValSplit(
         mode="random",
@@ -1112,13 +1185,21 @@ def make_train_val_split(
     data_cfg = cfg["data"]
     raw_val_seed = data_cfg.get("val_split_seed")
     seed = int(raw_val_seed) if raw_val_seed is not None else int(cfg.get("seed", 42))
-    val_fraction = float(data_cfg.get("val_fraction", 0.15))
+    val_fraction = float(data_cfg.get("val_fraction", 0.20))
     val_split_by = str(data_cfg.get("val_split_by", "area")).lower()
     val_balance_climate = bool(data_cfg.get("val_balance_climate", True))
+    allowed_areas = resolve_train_areas(cfg, project_root=project_root)
 
     if area_infos is None:
         train_dir = Path(project_root) / data_cfg["root"] / data_cfg["splits"]["train"]
-        area_infos = collect_area_infos(train_dir)
+        area_infos = collect_area_infos(train_dir, allowed_areas=allowed_areas)
+    elif allowed_areas is not None:
+        allowed_set = set(allowed_areas)
+        available = {a.area for a in area_infos}
+        missing = sorted(allowed_set - available)
+        if missing:
+            raise ValueError(f"Aree richieste non presenti in area_infos: {missing}")
+        area_infos = [a for a in area_infos if a.area in allowed_set]
 
     if val_split_by == "area":
         return split_areas_balanced(

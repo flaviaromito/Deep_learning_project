@@ -168,21 +168,29 @@ class PreprocessingConfig:
 # =============================================================================
 
 
-def _extract_last_obs(history_raw: np.ndarray) -> np.ndarray:
+def _extract_last_obs(
+    history_raw: np.ndarray,
+    history_mask: np.ndarray | None = None,
+) -> np.ndarray:
     """Estrae l'ultima osservazione clear-sky `[NDVI, GNDVI, EVI]` da `history_raw`.
 
     Per contratto nei 4 split forniti è sempre presente all'ultimo timestep `L_h - 1`.
-    Come salvaguardia per lo split nascosto, se l'ultimo timestep contiene NaN si
+    Come salvaguardia per lo split nascosto, se l'ultimo timestep è mancante si
     risale all'ultimo timestep osservato per ciascun indice (senza alcuna interpolazione).
     """
     target_cols = history_raw[:, _TARGET_HISTORY_COL_INDICES]  # (L_h, 3)
-    last_row = target_cols[-1]
-    if np.all(np.isfinite(last_row)):
-        return last_row.astype(np.float32, copy=True)
+    if history_mask is not None:
+        target_mask = history_mask[:, _TARGET_HISTORY_COL_INDICES]
+        valid_mask = (~target_mask) & np.isfinite(target_cols)
+    else:
+        valid_mask = np.isfinite(target_cols)
+
+    if np.all(valid_mask[-1]):
+        return target_cols[-1].astype(np.float32, copy=True)
 
     out = np.zeros(N_TARGETS, dtype=np.float32)
     for c in range(N_TARGETS):
-        valid = np.flatnonzero(np.isfinite(target_cols[:, c]))
+        valid = np.flatnonzero(valid_mask[:, c])
         if valid.size > 0:
             out[c] = float(target_cols[valid[-1], c])
     return out
@@ -408,7 +416,7 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                     f_i = np.asarray(f_iter[i], dtype=np.float32)
                     fm_i = np.asarray(fm_iter[i], dtype=bool)
 
-                    area_last_obs[i] = _extract_last_obs(h_i)
+                    area_last_obs[i] = _extract_last_obs(h_i, hm_i)
                     lh_i = int(h_i.shape[0])
                     lf_i = int(f_i.shape[0])
 

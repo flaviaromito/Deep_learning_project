@@ -1,0 +1,33 @@
+# Training tiles kept by the crop >= 60% filter (apply to the TRAIN split only; test splits are not filtered).
+# A train window is kept if its area (the .npz file name) is in this list.
+29SND
+29SQB
+29TQF
+30TWK
+30TXS
+30UXD
+30UYU
+30UYV
+31TBF
+31TCG
+31TCN
+31TGN
+32TNR
+32UMC
+32UNC
+32UNG
+33SXD
+33TYM
+33TYN
+33UVR
+33UWT
+33UXP
+33VUE
+33VWE
+34SEJ
+34TCL
+34TCQ
+34TDP
+34TDQ
+34TET
+34TFP

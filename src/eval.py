@@ -8,24 +8,20 @@ Flusso per ogni checkpoint (`runs/<nome>/best.pt`):
 2. costruisce i DataLoader degli split richiesti con lo scaler del SOLO train;
 3. calcola le predizioni `(B, 3, 3, 3)` e le riporta sulla scala originale
    degli indici con l'inversa dello scaler (`inverse_transform_predictions`);
-4. confronta con `batch["target_raw"]` calcolando le metriche della traccia
-   (src/metrics.py): RMSE, MAE, WMAPE, MASE sulla mediana; Pinball, CRPS e
-   copertura dell'intervallo 80% sui quantili. Le metriche sono riportate
-   complessive, per indice (NDVI/GNDVI/EVI), per (step, indice) e come
-   macro-media per area (ogni area pesa uguale, utile su ood_s);
+4. confronta con `batch["target_raw"]` calcolando le metriche ufficiali
+   (src/metrics.py) per indice (NDVI/GNDVI/EVI), complessive (media sui 3 indici),
+   per (step, indice) e come macro-media per area;
 5. scrive `runs/<nome>/eval/metrics.json` e una tabella riassuntiva
    `summary.csv` / `summary.md` che confronta tutti i checkpoint valutati;
 6. salva i grafici diagnostici accanto al report, salvo `--no-plots`.
 
 Scala della MASE
 ----------------
-La traccia non fissa la scala. Usiamo il MAE della baseline di persistenza
-(previsione = ultima osservazione clear-sky, per tutti e 3 gli step) calcolato
-sull'INTERO split di train, separatamente per NDVI, GNDVI ed EVI. È un
-riferimento fisso, indipendente dal modello e privo di leakage (solo train):
-MASE < 1 significa "meglio della persistenza sul train". Il valore viene
-salvato in `runs/mase_scale_train.json` e riutilizzato nelle valutazioni
-successive.
+Come da specifica ufficiale (src/metrics.py), la MASE è calcolata
+separatamente per NDVI, GNDVI ed EVI sullo stesso split oggetto di valutazione
+come rapporto tra il MAE del modello e il MAE della baseline di persistenza
+(`last_obs_raw`, ultimo valore storico valido ripetuto sui 3 step).
+Per costruzione, la baseline di persistenza ha MASE = 1.0 su ogni split.
 
 Uso da riga di comando (vedi main.py):
 
@@ -36,7 +32,6 @@ Uso da riga di comando (vedi main.py):
 from __future__ import annotations
 
 import csv
-import dataclasses
 import json
 import math
 import time
@@ -51,17 +46,27 @@ from torch import nn
 
 from src.config import PROJECT_ROOT
 from src.contract import QUANTILES, TARGET_SHORT_NAMES, move_batch_to_device
-from src.metrics import coverage, crps, evaluate_predictions, mae, mase, pinball, rmse, wmape
+from src.metrics import VIS, metrics as compute_vi_metrics
 
 DEFAULT_EVAL_SPLITS: tuple[str, ...] = ("id", "ood_s", "ood_t")
-MASE_SCALE_FILE = "mase_scale_train.json"
 METRICS_FILE = "metrics.json"
 METRICS_CQR_FILE = "metrics_cqr.json"
 PREDICTIONS_FILE_TEMPLATE = "predictions_{split}.npz"
 PREDICTIONS_CQR_FILE_TEMPLATE = "predictions_cqr_{split}.npz"
 
-# Metriche riportate nelle tabelle riassuntive (nome, sezione del report).
-SUMMARY_METRICS: tuple[str, ...] = ("rmse", "mae", "wmape", "mase", "pinball", "crps", "coverage_80")
+# Metriche riportate nelle tabelle riassuntive (nome chiave in src/metrics.py).
+SUMMARY_METRICS: tuple[str, ...] = (
+    "mse",
+    "rmse",
+    "mae",
+    "wmape",
+    "mase",
+    "pinball_loss",
+    "crps",
+    "coverage",
+    "interval_width",
+    "crossing_rate",
+)
 
 
 # =============================================================================
@@ -347,95 +352,76 @@ def combine_ensemble_predictions(
 
 
 # =============================================================================
-# 2. Scala della MASE (persistenza sul train)
+# 2. Report delle metriche per uno split (tramite src/metrics.py)
 # =============================================================================
 
 
-def persistence_mae_per_target(target_raw: np.ndarray, target_mask: np.ndarray, last_obs_raw: np.ndarray) -> np.ndarray:
-    """MAE della persistenza per indice `(C,)`, media sui 3 step e sui target validi."""
-    target_raw = np.asarray(target_raw, dtype=np.float64)
-    valid = ~np.asarray(target_mask, dtype=bool)
-    naive = np.broadcast_to(np.asarray(last_obs_raw, dtype=np.float64)[:, None, :], target_raw.shape)
-    err = np.abs(target_raw - naive)
-    scale = np.array(
-        [err[..., c][valid[..., c]].mean() if valid[..., c].any() else np.nan for c in range(target_raw.shape[-1])]
-    )
-    if not np.all(np.isfinite(scale)) or np.any(scale <= 0.0):
-        raise ValueError(f"Scala MASE non valida: {scale}.")
-    return scale
-
-
-def compute_mase_scale_from_train(cfg: Mapping[str, Any], project_root: Path = PROJECT_ROOT) -> np.ndarray:
-    """Calcola la scala della MASE sull'intero split di train (scala originale).
-
-    Target e `last_obs` grezzi non dipendono da normalizzazione o feature di
-    dominio, quindi carichiamo il train nella forma più leggera possibile.
-    """
-    from src.dataset import PreprocessingConfig, VegetationDataset
-
-    prep = dataclasses.replace(
-        PreprocessingConfig.from_config(cfg),
-        normalize_features=False,
-        normalize_targets=False,
-        drop_features=(),
-        mask_wind_zeros=False,
-        domain_features=(),
-    )
-    data_cfg = cfg["data"]
-    split_dir = Path(project_root) / data_cfg["root"] / data_cfg["splits"]["train"]
-    ds = VegetationDataset(split_dir, scaler=None, preprocessing=prep, verify_json=False)
-    # Con normalize_targets=False i buffer interni sono già sulla scala originale.
-    return persistence_mae_per_target(ds._target_raw, ds._target_mask, ds._last_obs)
-
-
-def load_or_compute_mase_scale(
-    cfg: Mapping[str, Any],
-    cache_path: Path | None = None,
-    project_root: Path = PROJECT_ROOT,
-) -> np.ndarray:
-    """Legge la scala MASE dalla cache JSON oppure la calcola e la salva."""
-    if cache_path is not None and cache_path.is_file():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-        return np.asarray([payload["scale"][name] for name in TARGET_SHORT_NAMES], dtype=np.float64)
-
-    scale = compute_mase_scale_from_train(cfg, project_root=project_root)
-    if cache_path is not None:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "description": "MAE della persistenza (last_obs) sull'intero split di train, scala originale, media sui 3 step.",
-            "scale": {name: float(v) for name, v in zip(TARGET_SHORT_NAMES, scale)},
-        }
-        cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return scale
-
-
-# =============================================================================
-# 3. Report delle metriche per uno split
-# =============================================================================
-
-
-def _per_target_metrics(
-    preds: np.ndarray, target: np.ndarray, mask: np.ndarray, mase_scale: np.ndarray | None, quantiles: Sequence[float]
-) -> dict[str, dict[str, float]]:
-    """Metriche complessive (sui 3 step) separate per indice NDVI / GNDVI / EVI."""
-    q = np.asarray(quantiles, dtype=np.float64)
-    median = preds[..., int(np.flatnonzero(np.isclose(q, 0.5))[0])]
-    out: dict[str, dict[str, float]] = {}
-    for c, name in enumerate(TARGET_SHORT_NAMES[: target.shape[-1]]):
-        sl = (slice(None), slice(None), slice(c, c + 1))
-        p, y, m, med = preds[sl], target[sl], mask[sl], median[sl]
-        row = {
-            "rmse": rmse(med, y, m),
-            "mae": mae(med, y, m),
-            "wmape": wmape(med, y, m),
-            "pinball": pinball(p, y, q, m),
-            "crps": crps(p, y, q, m),
-            "coverage_80": coverage(p, y, m),
-        }
-        if mase_scale is not None:
-            row["mase"] = mase(med, y, float(mase_scale[c]), m)
-        out[name] = row
+def _to_target_with_nan(target_raw: np.ndarray, target_mask: np.ndarray | None) -> np.ndarray:
+    """Restituisce `target_raw` con `np.nan` nelle posizioni mascherate (`target_mask=True`)."""
+    out = np.asarray(target_raw, dtype=np.float64).copy()
+    if target_mask is not None:
+        mask = np.asarray(target_mask, dtype=bool)
+        if mask.shape != out.shape:
+            raise ValueError(f"target_mask {mask.shape} incompatibile con target_raw {out.shape}.")
+        out[mask] = np.nan
     return out
+
+
+def _empty_vi_metrics(n_windows: int, quantiles: Sequence[float]) -> dict[str, Any]:
+    """Dizionario coerente con `src.metrics.metrics` quando una cella non ha item validi."""
+    out: dict[str, Any] = {
+        "n_items": 0,
+        "n_windows": int(n_windows),
+        "mse": float("nan"),
+        "mse_std": float("nan"),
+        "rmse": float("nan"),
+        "rmse_std": float("nan"),
+        "mae": float("nan"),
+        "mae_std": float("nan"),
+        "wmape": float("nan"),
+        "wmape_std": float("nan"),
+        "naive_mae": float("nan"),
+        "mase": float("nan"),
+        "mase_std": float("nan"),
+    }
+    if len(quantiles) > 1:
+        out.update({
+            "pinball_loss": float("nan"),
+            "pinball_loss_std": float("nan"),
+            "crps": float("nan"),
+            "crps_std": float("nan"),
+            "coverage": float("nan"),
+            "interval_width": float("nan"),
+            "crossing_rate": float("nan"),
+        })
+        for tau in quantiles:
+            t = float(tau)
+            out[f"pinball_q{t:.2f}"] = float("nan")
+            out[f"pinball_q{t:.2f}_std"] = float("nan")
+    return out
+
+
+def _safe_vi_metrics(
+    pred_vi: np.ndarray,
+    target_vi_nan: np.ndarray,
+    naive_vi: np.ndarray,
+    quantiles: Sequence[float],
+    *,
+    threshold: float | None = 1.0,
+) -> dict[str, Any]:
+    """Chiama `src.metrics.metrics` gestendo il caso limite di zero item validi."""
+    valid = np.isfinite(target_vi_nan)
+    if threshold is not None:
+        valid &= np.abs(target_vi_nan) <= threshold
+    if not np.any(valid):
+        return _empty_vi_metrics(target_vi_nan.shape[0], quantiles)
+    return compute_vi_metrics(pred_vi, target_vi_nan, naive_vi, list(quantiles), threshold=threshold)
+
+
+def _nanmean_or_nan(values: Sequence[float]) -> float:
+    arr = np.asarray(values, dtype=np.float64)
+    finite = arr[np.isfinite(arr)]
+    return float(finite.mean()) if finite.size > 0 else float("nan")
 
 
 def _to_jsonable(obj: Any) -> Any:
@@ -457,54 +443,113 @@ def _to_jsonable(obj: Any) -> Any:
 def evaluate_split(
     preds_raw: np.ndarray,
     target_raw: np.ndarray,
-    target_mask: np.ndarray,
+    target_mask: np.ndarray | None = None,
     areas: Sequence[str] | None = None,
     *,
-    mase_scale: np.ndarray | None = None,
+    naive: np.ndarray | None = None,
     quantiles: Sequence[float] = QUANTILES,
+    threshold: float | None = 1.0,
 ) -> dict[str, Any]:
-    """Report completo di uno split, con predizioni già sulla scala originale.
+    """Report completo di uno split tramite `src.metrics.metrics` (scala originale).
 
     Struttura del risultato:
         n_samples, n_valid_targets
-        overall:    {rmse, mae, wmape, mase, pinball, crps, coverage_80}  (micro-media sulle finestre)
-        by_target:  {NDVI: {...}, GNDVI: {...}, EVI: {...}}
-        by_horizon_target: {metrica: matrice (3 step, 3 indici)}
+        overall:    media sui 3 indici delle metriche ufficiali (mse, rmse, mae, wmape,
+                    mase, pinball_loss, crps, coverage, interval_width, crossing_rate)
+        by_target:  {NDVI: {...}, GNDVI: {...}, EVI: {...}} (output diretto di `metrics()`)
+        by_horizon_target: {metrica: matrice (H, C)}
         macro_by_area:     {metrica: valore, n_groups}   (solo se `areas` è fornito)
     """
     preds_raw = np.asarray(preds_raw, dtype=np.float64)
     target_raw = np.asarray(target_raw, dtype=np.float64)
-    target_mask = np.asarray(target_mask, dtype=bool)
+    if preds_raw.ndim != 4 or target_raw.shape != preds_raw.shape[:-1]:
+        raise ValueError("Attese preds_raw (N, H, C, Q) e target_raw (N, H, C).")
 
-    full = evaluate_predictions(
-        preds_raw, target_raw, target_mask,
-        quantiles=quantiles, mase_scale=mase_scale,
-        group_ids=list(areas) if areas is not None else None,
-    )
-    point, unc = full["point"], full["uncertainty"]
+    n_windows, n_h, n_c = target_raw.shape
+    q = [float(x) for x in quantiles]
+    target_nan = _to_target_with_nan(target_raw, target_mask)
 
-    overall = {name: point[name]["overall"] for name in point}
-    overall.update({k: unc[k] for k in ("pinball", "crps", "coverage_80")})
+    if naive is None:
+        naive_arr = np.full((n_windows, n_c), np.nan, dtype=np.float64)
+    else:
+        naive_arr = np.asarray(naive, dtype=np.float64)
+        if naive_arr.shape != (n_windows, n_c):
+            raise ValueError(f"naive shape {naive_arr.shape} incompatibile con {(n_windows, n_c)}.")
 
-    by_cell = {name: point[name]["by_horizon_target"] for name in point}
-    by_cell.update({
-        "pinball": unc["pinball_by_horizon_target"],
-        "crps": unc["crps_by_horizon_target"],
-        "coverage_80": unc["coverage_80_by_horizon_target"],
-    })
+    vi_names = VIS[:n_c] if n_c <= len(VIS) else list(TARGET_SHORT_NAMES[:n_c])
+    by_target: dict[str, dict[str, Any]] = {}
+    for c, name in enumerate(vi_names):
+        by_target[name] = _safe_vi_metrics(
+            preds_raw[:, :, c, :],
+            target_nan[:, :, c],
+            naive_arr[:, c],
+            q,
+            threshold=threshold,
+        )
+
+    sample_keys = [k for k in (*SUMMARY_METRICS, "naive_mae") if k in by_target[vi_names[0]]]
+    if len(q) > 1:
+        for tau in q:
+            qk = f"pinball_q{tau:.2f}"
+            if qk in by_target[vi_names[0]]:
+                sample_keys.append(qk)
+
+    overall: dict[str, float] = {
+        key: _nanmean_or_nan([by_target[name][key] for name in vi_names])
+        for key in sample_keys
+    }
+
+    cell_keys = [k for k in (*SUMMARY_METRICS, "naive_mae") if k in overall]
+    by_cell: dict[str, np.ndarray] = {
+        key: np.full((n_h, n_c), np.nan, dtype=np.float64) for key in cell_keys
+    }
+    for h in range(n_h):
+        for c in range(n_c):
+            cell_res = _safe_vi_metrics(
+                preds_raw[:, h : h + 1, c, :],
+                target_nan[:, h : h + 1, c],
+                naive_arr[:, c],
+                q,
+                threshold=threshold,
+            )
+            for key in cell_keys:
+                by_cell[key][h, c] = cell_res[key]
 
     report: dict[str, Any] = {
-        "n_samples": int(preds_raw.shape[0]),
-        "n_valid_targets": int((~target_mask).sum()),
+        "n_samples": int(n_windows),
+        "n_valid_targets": int(sum(by_target[name]["n_items"] for name in vi_names)),
         "overall": overall,
-        "by_target": _per_target_metrics(preds_raw, target_raw, target_mask, mase_scale, quantiles),
+        "by_target": by_target,
         "by_horizon_target": by_cell,
-        "horizon_order": [1, 2, 3],
-        "target_order": list(TARGET_SHORT_NAMES),
+        "horizon_order": list(range(1, n_h + 1)),
+        "target_order": list(vi_names),
     }
-    if "by_group" in full:
-        macro = full["by_group"]["macro"]
-        report["macro_by_area"] = {**macro["point"], **macro["uncertainty"], "n_groups": macro["n_groups"]}
+
+    if areas is not None:
+        groups = np.asarray(list(areas))
+        if groups.ndim != 1 or groups.size != n_windows:
+            raise ValueError("areas deve avere una voce per ogni campione.")
+        unique_groups = np.unique(groups)
+        group_overalls: list[dict[str, float]] = []
+        for g in unique_groups:
+            idx = groups == g
+            g_rep = evaluate_split(
+                preds_raw[idx],
+                target_raw[idx],
+                None if target_mask is None else np.asarray(target_mask, dtype=bool)[idx],
+                areas=None,
+                naive=None if naive is None else naive_arr[idx],
+                quantiles=q,
+                threshold=threshold,
+            )
+            group_overalls.append(g_rep["overall"])
+        macro: dict[str, Any] = {
+            key: _nanmean_or_nan([go[key] for go in group_overalls])
+            for key in overall
+        }
+        macro["n_groups"] = int(unique_groups.size)
+        report["macro_by_area"] = macro
+
     return report
 
 
@@ -523,6 +568,7 @@ def _mae_by_group(
     target: np.ndarray,
     mask: np.ndarray,
     labels: Sequence[str],
+    threshold: float | None = 1.0,
 ) -> dict[str, Any]:
     """MAE per indice, aggregato sui target validi dei tre step di ogni gruppo."""
     groups = np.asarray(labels)
@@ -531,15 +577,19 @@ def _mae_by_group(
         selected = groups == label
         p, y, m = median[selected], target[selected], mask[selected]
         valid = (~m) & np.isfinite(p) & np.isfinite(y)
+        if threshold is not None:
+            valid &= np.abs(y) <= threshold
+        by_target = {}
+        for c, name in enumerate(VIS[: target.shape[-1]]):
+            vc = valid[..., c]
+            mae_val = float(np.abs(p[..., c] - y[..., c])[vc].mean()) if vc.any() else float("nan")
+            by_target[name] = {
+                "mae": mae_val,
+                "n_valid_targets": int(vc.sum()),
+            }
         report[label] = {
             "n_samples": int(selected.sum()),
-            "by_target": {
-                name: {
-                    "mae": mae(p[..., c:c + 1], y[..., c:c + 1], m[..., c:c + 1]),
-                    "n_valid_targets": int(valid[..., c].sum()),
-                }
-                for c, name in enumerate(TARGET_SHORT_NAMES)
-            },
+            "by_target": by_target,
         }
     return report
 
@@ -635,7 +685,7 @@ def _build_report_from_predictions(
     pred_sets: Mapping[str, PredictionSet],
     splits: Sequence[str],
     *,
-    mase_scale: np.ndarray | None,
+    last_obs_by_split: Mapping[str, np.ndarray | None] | None = None,
     experiment_name: str | None = None,
     extra_fields: Mapping[str, Any] | None = None,
     verbose: bool = True,
@@ -650,7 +700,6 @@ def _build_report_from_predictions(
         "num_features": meta.get("num_features"),
         "best_epoch": meta.get("best_epoch"),
         "best_val_loss": meta.get("best_val_loss"),
-        "mase_scale": {n: float(v) for n, v in zip(TARGET_SHORT_NAMES, mase_scale)} if mase_scale is not None else None,
         "splits": {},
     }
     if extra_fields:
@@ -660,9 +709,10 @@ def _build_report_from_predictions(
         start = time.time()
         pred_set = pred_sets[split]
         preds_raw = preds_by_split[split]
+        naive = last_obs_by_split.get(split) if last_obs_by_split is not None else None
         split_report = evaluate_split(
             preds_raw, pred_set.target_raw, pred_set.target_mask, pred_set.areas,
-            mase_scale=mase_scale, quantiles=quantiles,
+            naive=naive, quantiles=quantiles,
         )
         report["splits"][split] = split_report
         if plots_dir is not None and pred_set.metadata is not None:
@@ -686,7 +736,8 @@ def _build_report_from_predictions(
             o = report["splits"][split]["overall"]
             print(
                 f"  {split:6s} | N={len(pred_set):6d} | MAE {o['mae']:.4f} | RMSE {o['rmse']:.4f} | "
-                f"CRPS {o['crps']:.4f} | pinball {o['pinball']:.4f} | cov80 {o['coverage_80']:.3f} | "
+                f"MASE {o.get('mase', float('nan')):.3f} | CRPS {o.get('crps', float('nan')):.4f} | "
+                f"pinball {o.get('pinball_loss', float('nan')):.4f} | cov80 {o.get('coverage', float('nan')):.3f} | "
                 f"{time.time() - start:.1f}s"
             )
     return report
@@ -698,14 +749,14 @@ def evaluate_checkpoint(
     splits: Sequence[str] = DEFAULT_EVAL_SPLITS,
     device: str = "auto",
     batch_size: int | None = None,
-    mase_scale: np.ndarray | None = None,
+    use_mase: bool = True,
     loader_cache: dict[str, dict[str, Any]] | None = None,
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
     plots_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Valuta un checkpoint e salva le figure per split se viene indicata `plots_dir`."""
-    meta, pred_sets, preds_raw, _ = _predict_checkpoint_splits(
+    meta, pred_sets, preds_raw, last_obs_raw = _predict_checkpoint_splits(
         checkpoint_path,
         splits=splits,
         device=device,
@@ -716,7 +767,13 @@ def evaluate_checkpoint(
         include_metadata=plots_dir is not None,
     )
     return _build_report_from_predictions(
-        meta, preds_raw, pred_sets, splits, mase_scale=mase_scale, verbose=verbose, plots_dir=plots_dir,
+        meta,
+        preds_raw,
+        pred_sets,
+        splits,
+        last_obs_by_split=last_obs_raw if use_mase else None,
+        verbose=verbose,
+        plots_dir=plots_dir,
     )
 
 
@@ -747,8 +804,8 @@ def summary_markdown(reports: Sequence[Mapping[str, Any]]) -> str:
             o = split_rep["overall"]
             lines.append(
                 f"| `{rep['experiment']}` | `{split}` | {_fmt(o.get('rmse'))} | {_fmt(o.get('mae'))} | "
-                f"{_fmt(o.get('wmape'))} | {_fmt(o.get('mase'), 3)} | {_fmt(o.get('pinball'))} | "
-                f"{_fmt(o.get('crps'))} | {_fmt(o.get('coverage_80'), 3)} |"
+                f"{_fmt(o.get('wmape'))} | {_fmt(o.get('mase'), 3)} | {_fmt(o.get('pinball_loss'))} | "
+                f"{_fmt(o.get('crps'))} | {_fmt(o.get('coverage'), 3)} |"
             )
             if note := split_rep.get("climate_note"):
                 notes.append(f"- `{rep['experiment']}` / `{split}`. {note}")
@@ -865,12 +922,6 @@ def run_evaluation(
 
     base_cfg = load_config()
     runs_dir = Path(project_root) / base_cfg.get("output", {}).get("dir", "runs")
-    mase_scale = None
-    if use_mase:
-        mase_scale = load_or_compute_mase_scale(base_cfg, runs_dir / MASE_SCALE_FILE, project_root=project_root)
-        if verbose:
-            pretty = ", ".join(f"{n} {v:.4f}" for n, v in zip(TARGET_SHORT_NAMES, mase_scale))
-            print(f"Scala MASE (persistenza sul train): {pretty}")
 
     loader_cache: dict[str, dict[str, Any]] = {}
     cached_outputs: dict[Path, tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]] = {}
@@ -897,8 +948,9 @@ def run_evaluation(
         eval_dir = path.parent / "eval"
         plots_dir = eval_dir / "plots" if make_plots else None
         meta, pred_sets, preds_raw, last_obs_raw = _get_outputs(path)
+        naive_map = last_obs_raw if use_mase else None
         rep = _build_report_from_predictions(
-            meta, preds_raw, pred_sets, requested_splits, mase_scale=mase_scale, verbose=verbose, plots_dir=plots_dir,
+            meta, preds_raw, pred_sets, requested_splits, last_obs_by_split=naive_map, verbose=verbose, plots_dir=plots_dir,
         )
         write_report(rep, eval_dir / METRICS_FILE)
         if plots_dir is not None:
@@ -923,7 +975,7 @@ def run_evaluation(
                 cqr_preds,
                 pred_sets,
                 requested_splits,
-                mase_scale=mase_scale,
+                last_obs_by_split=naive_map,
                 experiment_name=f"{rep['experiment']}+cqr",
                 extra_fields={"cqr_offsets": offsets},
                 verbose=verbose,
@@ -950,6 +1002,7 @@ def run_evaluation(
         ref_meta = member_outputs[0][0]
         ref_sets = member_outputs[0][1]
         ref_last_obs = member_outputs[0][3]
+        ens_naive_map = ref_last_obs if use_mase else None
         ens_preds = {
             sp: combine_ensemble_predictions([mo[2][sp] for mo in member_outputs])
             for sp in needed_splits
@@ -971,7 +1024,7 @@ def run_evaluation(
             ens_preds,
             ref_sets,
             requested_splits,
-            mase_scale=mase_scale,
+            last_obs_by_split=ens_naive_map,
             extra_fields=ens_extra,
             verbose=verbose,
             plots_dir=ens_plots_dir,
@@ -995,7 +1048,7 @@ def run_evaluation(
                 ens_cqr_preds,
                 ref_sets,
                 requested_splits,
-                mase_scale=mase_scale,
+                last_obs_by_split=ens_naive_map,
                 experiment_name=f"{ensemble_name}+cqr",
                 extra_fields={**ens_extra, "cqr_offsets": ens_offsets},
                 verbose=verbose,

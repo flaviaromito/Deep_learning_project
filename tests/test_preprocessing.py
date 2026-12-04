@@ -29,7 +29,9 @@ from src.preprocessing import (
     compute_domain_feature_stats,
     compute_domain_features,
     compute_positive_wind_stats,
+    load_area_list,
     make_train_val_split,
+    resolve_train_areas,
     split_areas_balanced,
     split_samples_random,
 )
@@ -302,34 +304,55 @@ class TestTrainValSplit(unittest.TestCase):
         if not train_dir.is_dir():
             self.skipTest("DATA/ non presente nel workspace.")
 
+        allowed = resolve_train_areas(cfg)
+        self.assertIsNotNone(allowed)
+        assert allowed is not None
+        self.assertEqual(len(allowed), 31)
+
         split = make_train_val_split(cfg)
         self.assertEqual(split.mode, "area")
-        self.assertEqual(len(split.train_areas) + len(split.val_areas), 84)
+        self.assertEqual(len(split.train_areas) + len(split.val_areas), 31)
+        self.assertEqual(set(split.train_areas) | set(split.val_areas), set(allowed))
         self.assertEqual(len(set(split.train_areas) & set(split.val_areas)), 0)
-        self.assertEqual(split.total_samples, 104699)
+        self.assertEqual(split.total_samples, 55298)
 
-        # Frazione complessiva molto vicina a 0.15
-        self.assertAlmostEqual(split.val_fraction_actual, 0.15, delta=0.01)
+        # Frazione complessiva molto vicina a 0.20
+        self.assertAlmostEqual(split.val_fraction_actual, 0.20, delta=0.01)
 
-        # Tutti i 9 climi restano presenti nel train (incluso Dfa con 1 sola area)
-        self.assertEqual(len(split.train_climate_counts), 9)
+        # Tutti i 6 climi delle 31 aree restano presenti nel train (incluso Dfa con 1 sola area)
+        self.assertEqual(len(split.train_climate_counts), 6)
         self.assertIn("Dfa", split.train_climate_counts)
         self.assertNotIn("Dfa", split.val_climate_counts)
 
-        # I 4 climi principali (Csa, BSk, Dfb, Cfb) devono essere ben bilanciati vicino al 15%
+        # I 4 climi principali (Csa, BSk, Dfb, Cfb) devono essere ben bilanciati vicino al 20%
         for clim in ("Csa", "BSk", "Dfb", "Cfb"):
             tr = split.train_climate_counts[clim]
             va = split.val_climate_counts.get(clim, 0)
             frac = va / (tr + va)
-            self.assertGreater(frac, 0.10, f"Clima {clim} sottorappresentato in val: {frac:.3f}")
-            self.assertLess(frac, 0.22, f"Clima {clim} sovrarappresentato in val: {frac:.3f}")
+            self.assertGreater(frac, 0.15, f"Clima {clim} sottorappresentato in val: {frac:.3f}")
+            self.assertLess(frac, 0.25, f"Clima {clim} sovrarappresentato in val: {frac:.3f}")
 
-        # Verifica anche modalità random tramite config modificata in memoria
+        # Verifica modalità random sulle sole 31 aree tramite config modificata in memoria
         cfg_rand = copy.deepcopy(cfg)
         cfg_rand["data"]["val_split_by"] = "random"
         split_rand = make_train_val_split(cfg_rand)
-        self.assertEqual(split_rand.total_samples, 104699)
-        self.assertAlmostEqual(split_rand.val_fraction_actual, 0.15, delta=0.001)
+        self.assertEqual(split_rand.total_samples, 55298)
+        self.assertAlmostEqual(split_rand.val_fraction_actual, 0.20, delta=0.001)
+
+        # Senza train_areas_file tornano tutte le 84 aree / 104699 finestre
+        cfg_all = copy.deepcopy(cfg)
+        cfg_all["data"]["train_areas_file"] = None
+        split_all = make_train_val_split(cfg_all)
+        self.assertEqual(len(split_all.train_areas) + len(split_all.val_areas), 84)
+        self.assertEqual(split_all.total_samples, 104699)
+
+    def test_load_area_list_and_resolve_train_areas(self) -> None:
+        areas = load_area_list(PROJECT_ROOT / "configs" / "train_crop60_tiles.txt")
+        self.assertEqual(len(areas), 31)
+        self.assertIn("29SND", areas)
+        self.assertIn("34TFP", areas)
+        with self.assertRaises(ValueError):
+            resolve_train_areas({"data": {"train_areas": ["29SND"], "train_areas_file": "configs/train_crop60_tiles.txt"}})
 
     def test_val_split_seed_keeps_split_fixed_across_training_seeds(self) -> None:
         areas = self._synthetic_areas()

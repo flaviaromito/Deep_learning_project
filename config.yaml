@@ -20,8 +20,10 @@ data:
     ood_t: ood-t_chopped_multi_output_clear_sky
   # Lo scaler va preso SEMPRE dallo split di train
   scaler_file: train_multi_output_clear_sky/scaler.json
+  # Elenco delle aree di train da mantenere (crop >= 60%, solo train; null per tutte le 84 aree)
+  train_areas_file: configs/train_crop60_tiles.txt
   # Frazione del train usata come validazione per scegliere gli iperparametri
-  val_fraction: 0.15
+  val_fraction: 0.20
   # Come dividere train/validazione: "random" oppure "area" (per area geografica)
   val_split_by: area
   # Bilancia lo split train/val per area su numero di campioni e classi climatiche di Köppen

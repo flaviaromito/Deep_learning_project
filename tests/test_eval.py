@@ -30,7 +30,6 @@ from src.eval import (
     evaluate_split,
     fit_cqr_offsets,
     load_predictions_npz,
-    persistence_mae_per_target,
     predict,
     run_evaluation,
     save_predictions_npz,
@@ -40,7 +39,6 @@ from src.eval import (
     write_report,
     write_summary,
 )
-from src.metrics import coverage
 from src.models import build_model, infer_num_features
 from src.preprocessing import ArcsinhScaler
 from src.train import train
@@ -116,24 +114,22 @@ class TestScaleAndMase(unittest.TestCase):
         preds = np.arange(27, dtype=np.float64).reshape(1, 3, 3, 3)
         np.testing.assert_array_equal(to_original_scale(preds, None), preds)
 
-    def test_persistence_mae_per_target_ignores_masked(self) -> None:
-        target = np.array([[[1.0, 2.0, 3.0], [1.5, 2.0, 3.0], [9.0, 9.0, 9.0]]])
-        mask = np.zeros_like(target, dtype=bool)
-        mask[0, 2] = True  # terzo step escluso
-        last_obs = np.array([[1.0, 1.0, 1.0]])
-        scale = persistence_mae_per_target(target, mask, last_obs)
-        np.testing.assert_allclose(scale, [0.25, 1.0, 2.0])
-
-    def test_persistence_has_mase_one_on_its_own_data(self) -> None:
+    def test_persistence_has_mase_one_and_crps_08_mae(self) -> None:
         rng = np.random.default_rng(1)
         target = rng.uniform(0.1, 0.9, size=(50, 3, 3))
         last_obs = rng.uniform(0.1, 0.9, size=(50, 3))
         mask = np.zeros_like(target, dtype=bool)
-        scale = persistence_mae_per_target(target, mask, last_obs)
+        mask[::5, 1, 2] = True
         preds = np.repeat(np.broadcast_to(last_obs[:, None, :], target.shape)[..., None], 3, axis=-1)
-        report = evaluate_split(preds, target, mask, mase_scale=scale)
+        report = evaluate_split(preds, target, mask, naive=last_obs)
         for name in ("NDVI", "GNDVI", "EVI"):
             self.assertAlmostEqual(report["by_target"][name]["mase"], 1.0, places=10)
+            self.assertAlmostEqual(
+                report["by_target"][name]["crps"],
+                0.8 * report["by_target"][name]["mae"],
+                places=10,
+            )
+        self.assertAlmostEqual(report["overall"]["mase"], 1.0, places=10)
 
 
 class TestEvaluateSplit(unittest.TestCase):
@@ -142,30 +138,34 @@ class TestEvaluateSplit(unittest.TestCase):
         self.target = rng.uniform(0.0, 0.8, size=(40, 3, 3))
         self.mask = np.zeros_like(self.target, dtype=bool)
         self.mask[::7, 1, 0] = True
+        # Mettiamo un valore fittizio 0.0 nei target mascherati per verificare che target_mask -> NaN funzioni
+        self.target[self.mask] = 0.0
         self.preds = np.stack([self.target - 0.1, self.target, self.target + 0.1], axis=-1)
+        self.naive = rng.uniform(0.0, 0.8, size=(40, 3))
         self.areas = [f"A{i % 4}" for i in range(40)]
 
     def test_report_structure_and_perfect_median(self) -> None:
-        report = evaluate_split(self.preds, self.target, self.mask, self.areas, mase_scale=np.array([0.05, 0.05, 0.05]))
+        report = evaluate_split(self.preds, self.target, self.mask, self.areas, naive=self.naive)
         self.assertEqual(report["n_samples"], 40)
         self.assertEqual(report["n_valid_targets"], int((~self.mask).sum()))
-        for key in ("rmse", "mae", "wmape", "mase", "pinball", "crps", "coverage_80"):
+        for key in ("mse", "rmse", "mae", "wmape", "mase", "pinball_loss", "crps", "coverage", "interval_width", "crossing_rate"):
             self.assertIn(key, report["overall"])
             self.assertEqual(np.asarray(report["by_horizon_target"][key]).shape, (3, 3))
         self.assertAlmostEqual(report["overall"]["mae"], 0.0)
-        self.assertAlmostEqual(report["overall"]["coverage_80"], 1.0)
+        self.assertAlmostEqual(report["overall"]["coverage"], 1.0)
         self.assertEqual(set(report["by_target"]), {"NDVI", "GNDVI", "EVI"})
         self.assertEqual(report["macro_by_area"]["n_groups"], 4)
 
-    def test_by_target_matches_slicing(self) -> None:
+    def test_by_target_matches_slicing_and_missing_naive(self) -> None:
         noisy = self.preds + np.random.default_rng(3).normal(scale=0.05, size=self.preds.shape[:-1])[..., None]
         report = evaluate_split(noisy, self.target, self.mask)
         for c, name in enumerate(("NDVI", "GNDVI", "EVI")):
             valid = ~self.mask[..., c]
             expected = np.abs(noisy[..., c, 1] - self.target[..., c])[valid].mean()
             self.assertAlmostEqual(report["by_target"][name]["mae"], expected, places=12)
+            self.assertTrue(np.isnan(report["by_target"][name]["mase"]))
         self.assertNotIn("macro_by_area", report)
-        self.assertNotIn("mase", report["overall"])
+        self.assertTrue(np.isnan(report["overall"]["mase"]))
 
     def test_stratified_mae_excludes_masked_targets_and_counts_observations(self) -> None:
         dates = ["2021-11-30", "2021-12-01", "2022-01-01", None]
@@ -186,8 +186,9 @@ class TestOutputs(unittest.TestCase):
     def _report(self) -> dict:
         rng = np.random.default_rng(4)
         target = rng.uniform(0.0, 0.8, size=(10, 3, 3))
+        naive = rng.uniform(0.0, 0.8, size=(10, 3))
         preds = np.stack([target - 0.1, target + 0.01, target + 0.1], axis=-1)
-        split = evaluate_split(preds, target, np.zeros_like(target, dtype=bool), mase_scale=np.array([0.1, 0.1, 0.1]))
+        split = evaluate_split(preds, target, np.zeros_like(target, dtype=bool), naive=naive)
         return {"experiment": "exp", "model": "residual_mlp", "splits": {"id": split, "ood_s": split}}
 
     def test_summary_rows_and_markdown(self) -> None:
@@ -275,7 +276,7 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
         calibrated = apply_cqr_offsets(preds, offsets)
         np.testing.assert_array_equal(calibrated[..., 1], preds[..., 1])  # mediana invariata
         self.assertTrue(np.all(np.diff(calibrated, axis=-1) >= 0.0))
-        self.assertGreaterEqual(coverage(calibrated, target, mask), 0.80)
+        self.assertGreaterEqual(evaluate_split(calibrated, target, mask, threshold=None)["overall"]["coverage"], 0.80)
 
         # Con intervalli già larghi (100% copertura) e allow_shrink=False, offset == 0.
         wide = np.stack([target - 2.0, target, target + 2.0], axis=-1)
@@ -397,6 +398,7 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             cfg["data"]["root"] = "DATA"
             cfg["data"]["splits"] = {"train": "train_multi_output_clear_sky", "id": "val_chopped_multi_output_clear_sky"}
             cfg["data"]["scaler_file"] = "train_multi_output_clear_sky/scaler.json"
+            cfg["data"]["train_areas_file"] = None
             cfg["data"]["val_fraction"] = 0.5
             cfg["preprocessing"]["mask_wind_zeros"] = False
             cfg["preprocessing"]["domain_features"] = []

@@ -30,7 +30,7 @@ def _plot_coverage(report: Mapping[str, Any], split: str, output: Path) -> None:
     fig = _figure(7.5, 4.3)
     ax = fig.subplots()
     steps = report["horizon_order"]
-    values = np.asarray(report["by_horizon_target"]["coverage_80"], dtype=float)
+    values = np.asarray(report["by_horizon_target"]["coverage"], dtype=float)
     for c, (name, color) in enumerate(zip(TARGET_SHORT_NAMES, TARGET_COLORS)):
         ax.plot(steps, values[:, c], marker="o", color=color, label=name)
     ax.axhline(0.8, color="#555555", linestyle="--", label="Copertura nominale (80%)")

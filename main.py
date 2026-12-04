@@ -40,7 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--device", default="auto", help="auto | cpu | cuda | mps (default: auto)")
     ev.add_argument("--batch-size", type=int, default=None, help="batch size di inferenza (default: training.batch_size)")
     ev.add_argument("--summary-dir", type=Path, default=None, help="cartella del riepilogo (default: runs/eval_summary)")
-    ev.add_argument("--no-mase", action="store_true", help="non calcola la MASE (evita di caricare il train)")
+    ev.add_argument("--no-mase", action="store_true", help="non calcola la MASE")
     ev.add_argument("--no-plots", action="store_true", help="salta i grafici e le metriche per clima e stagione")
     ev.add_argument("--save-preds", action="store_true", help="salva predizioni e metadati in <run>/eval/predictions_<split>.npz")
     ev.add_argument("--calibrate-cqr", action="store_true", help="aggiunge la calibrazione post-hoc CQR stimata solo su val (<exp>+cqr)")

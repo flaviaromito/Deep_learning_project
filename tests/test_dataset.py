@@ -444,6 +444,11 @@ class TestRealDataLoaders(unittest.TestCase):
         self.assertTrue(all(c == "unknown" for c in batch["climate"]))
 
     def test_real_train_val_area_split_dataloaders(self) -> None:
+        from src.preprocessing import resolve_train_areas
+
+        allowed = set(resolve_train_areas(self.cfg) or ())
+        self.assertEqual(len(allowed), 31)
+
         loaders = build_dataloaders(
             self.cfg,
             splits=("train", "val"),
@@ -452,23 +457,29 @@ class TestRealDataLoaders(unittest.TestCase):
         )
         ds_tr = loaders["train"].dataset
         ds_va = loaders["val"].dataset
-        self.assertEqual(len(ds_tr) + len(ds_va), 104699)
+        self.assertEqual(len(ds_tr) + len(ds_va), 55298)
+        self.assertAlmostEqual(len(ds_va) / 55298.0, 0.20, delta=0.01)
 
-        # Nessuna sovrapposizione di aree tra train e val
+        # Nessuna sovrapposizione di aree tra train e val e tutte dentro le 31 aree
         tr_areas = set(ds_tr._areas)  # type: ignore[attr-defined]
         va_areas = set(ds_va._areas)  # type: ignore[attr-defined]
         self.assertEqual(len(tr_areas & va_areas), 0)
+        self.assertEqual(tr_areas | va_areas, allowed)
 
         for split_name in ("train", "val"):
             batch = next(iter(loaders[split_name]))
             validate_batch(batch, expected_num_features=self.expected_f)
 
     def test_real_train_val_random_split(self) -> None:
+        from src.preprocessing import resolve_train_areas
+
+        allowed = set(resolve_train_areas(self.cfg) or ())
         cfg_rand = copy.deepcopy(self.cfg)
         cfg_rand["data"]["val_split_by"] = "random"
-        # Verifica solo lo split di validazione random (15% dei campioni) per velocità
+        # Verifica solo lo split di validazione random (20% dei campioni filtrati) per velocità
         ds_va = build_dataset("val", cfg_rand)
-        self.assertEqual(len(ds_va), int(round(104699 * 0.15)))
+        self.assertEqual(len(ds_va), int(round(55298 * 0.20)))
+        self.assertTrue(set(ds_va._areas).issubset(allowed))  # type: ignore[attr-defined]
         batch = collate_vegetation_batch([ds_va[0], ds_va[1], ds_va[-1]])
         validate_batch(batch, expected_num_features=self.expected_f)
 
