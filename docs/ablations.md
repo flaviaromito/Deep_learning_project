@@ -111,16 +111,24 @@ Gli offset conformi stimati esclusivamente su `val` lasciano invariati `RMSE`, `
 | `transformer_seed42` | `0.786` / `0.772` / `0.740` / `0.750` | `0.805` / `0.787` / `0.753` / `0.764` | `+1.9` / `+1.5` / `+1.3` / `+1.4` pp |
 | `ensemble_3seeds` *(9 modelli)* | `0.773` / `0.760` / `0.734` / `0.737` | `0.803` / `0.783` / `0.754` / `0.759` | `+3.0` / `+2.3` / `+2.0` / `+2.2` pp |
 
-### 4.2 Effetto dell'Ensemble multi-architettura e multi-seed
+### 4.2 Effetto dell'Ensemble: multi-seed vs multi-architettura
 
-Aggregare quantile per quantile tutte e 3 le famiglie (`residual_mlp`, `gru_encdec`, `transformer`) su 3 seed (`42, 43, 44` — 9 modelli totali) supera ciascun singolo modello su tutte le metriche puntuali e probabilistiche in ogni split:
+Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* sulla stessa architettura) da quello dovuto alla complementarità degli *inductive bias* (*multi-architettura* a parità di numero di modelli = 3), confrontiamo tutte le configurazioni calibrate con CQR (`+cqr`):
 
-| Modello | `val` MASE / CRPS | `id` MASE / CRPS | `ood_s` MASE / CRPS | `ood_t` MASE / CRPS |
-|---|---|---|---|---|
-| `residual_mlp_seed42+cqr` | `0.713` / `0.0240` | `0.754` / `0.0314` | `0.755` / `0.0418` | `0.776` / `0.0343` |
-| `gru_encdec_seed42+cqr` | `0.713` / `0.0241` | `0.760` / `0.0318` | `0.752` / `0.0421` | `0.789` / `0.0350` |
-| `transformer_seed42+cqr` | `0.705` / `0.0238` | `0.760` / `0.0318` | `0.771` / `0.0429` | `0.791` / `0.0350` |
-| **`ensemble_3seeds+cqr`** | **`0.687` / `0.0231`** | **`0.728` / `0.0303`** | **`0.729` / `0.0404`** | **`0.758` / `0.0335`** |
+| Configurazione | Modelli | `val` MASE / CRPS / Cov80 | `id` MASE / CRPS / Cov80 | `ood_s` MASE / CRPS / Cov80 | `ood_t` MASE / CRPS / Cov80 |
+|---|---|---|---|---|---|
+| `residual_mlp_seed42+cqr` *(singolo)* | 1 | `0.713` / `0.0240` / `0.801` | `0.754` / `0.0314` / `0.784` | `0.755` / `0.0418` / `0.759` | `0.776` / `0.0343` / `0.757` |
+| `gru_encdec_seed42+cqr` *(singolo)* | 1 | `0.713` / `0.0241` / `0.800` | `0.760` / `0.0318` / `0.764` | `0.752` / `0.0421` / `0.731` | `0.789` / `0.0350` / `0.744` |
+| `transformer_seed42+cqr` *(singolo)* | 1 | `0.705` / `0.0238` / `0.805` | `0.760` / `0.0318` / `0.787` | `0.771` / `0.0429` / `0.753` | `0.791` / `0.0350` / `0.764` |
+| `ens_mlp_3seeds+cqr` *(solo multi-seed)* | 3 | `0.704` / `0.0236` / `0.800` | `0.747` / `0.0311` / `0.782` | `0.745` / `0.0411` / **`0.760`** | `0.770` / `0.0340` / `0.759` |
+| `ens_gru_3seeds+cqr` *(solo multi-seed)* | 3 | `0.704` / `0.0237` / **`0.804`** | `0.746` / `0.0312` / `0.772` | `0.742` / `0.0414` / `0.739` | `0.772` / `0.0342` / `0.753` |
+| `ens_transformer_3seeds+cqr` *(solo multi-seed)* | 3 | `0.688` / **`0.0231`** / `0.801` | `0.734` / `0.0307` / `0.782` | `0.742` / `0.0413` / `0.746` | `0.771` / `0.0341` / `0.755` |
+| `ens_multiarch_seed42+cqr` *(3 arch., seed 42)* | 3 | `0.691` / `0.0232` / **`0.804`** | `0.733` / `0.0306` / **`0.785`** | `0.735` / `0.0408` / `0.758` | `0.763` / `0.0337` / **`0.761`** |
+| **`ensemble_3seeds+cqr`** *(3 arch. × 3 seed)* | **9** | **`0.687`** / **`0.0231`** / `0.803` | **`0.728`** / **`0.0303`** / `0.783` | **`0.729`** / **`0.0404`** / `0.754` | **`0.758`** / **`0.0335`** / `0.759` |
+
+- **Guadagno da multi-seed (3 seed, stessa architettura)**: riduce sistematicamente l'errore su tutti gli split rispetto al singolo modello (`~0.006–0.029` su MASE); il beneficio è massimo sul `transformer` (`ood_s` `0.771 → 0.742`, `id` `0.760 → 0.734`), più soggetto a varianza stocastica tra seed.
+- **Guadagno da diversità architetturale (a parità di 3 modelli)**: `ens_multiarch_seed42+cqr` supera **tutti** gli ensemble mono-architettura a 3 seed sui tre split di valutazione (`id` MASE `0.733` vs `0.734–0.747`, `ood_s` `0.735` vs `0.742–0.745`, `ood_t` `0.763` vs `0.770–0.772` e CRPS migliore ovunque in test), dimostrando che combinare `MLP + GRU + Transformer` porta errori più decorrelati.
+- **Effetto congiunto (`ensemble_3seeds+cqr`, 9 modelli)**: sommare i due effetti produce il miglior risultato assoluto su `MASE` e `CRPS` su tutti e quattro gli split (`MASE 0.687 / 0.728 / 0.729 / 0.758`).
 
 ---
 
@@ -165,4 +173,21 @@ python main.py eval \
   runs/transformer_seed42/best.pt \
   runs/abl_transformer_no_gating/best.pt \
   --splits val id ood_s ood_t --no-plots --summary-dir runs/eval_summary_ablations
+
+# 4. Scomposizione Ensemble: multi-seed mono-architettura vs multi-architettura
+python main.py eval runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
+  --splits val id ood_s ood_t --calibrate-cqr --ensemble --ensemble-name ens_mlp_3seeds --no-plots \
+  --summary-dir runs/eval_summary_ensemble_ablation/mlp_3seeds
+
+python main.py eval runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
+  --splits val id ood_s ood_t --calibrate-cqr --ensemble --ensemble-name ens_gru_3seeds --no-plots \
+  --summary-dir runs/eval_summary_ensemble_ablation/gru_3seeds
+
+python main.py eval runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
+  --splits val id ood_s ood_t --calibrate-cqr --ensemble --ensemble-name ens_transformer_3seeds --no-plots \
+  --summary-dir runs/eval_summary_ensemble_ablation/transformer_3seeds
+
+python main.py eval runs/residual_mlp_seed42/best.pt runs/gru_encdec_seed42/best.pt runs/transformer_seed42/best.pt \
+  --splits val id ood_s ood_t --calibrate-cqr --ensemble --ensemble-name ens_multiarch_seed42 --no-plots \
+  --summary-dir runs/eval_summary_ensemble_ablation/multiarch_seed42
 ```
