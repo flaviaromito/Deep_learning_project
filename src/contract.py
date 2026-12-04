@@ -393,11 +393,14 @@ def make_dummy_batch(
     future_mask = torch.rand((batch_size, T_f, num_features), generator=gen) < 0.05
 
     # Simula i 3 passaggi clear-sky in history e 100% NaN in future sulle colonne target.
-    # Se num_features > 21 (es. F = 31 con domain_features appese in fondo), i 3 indici
-    # canonici restano alle colonne (18, 19, 20), coerentemente con VegetationDataset.
+    # - F = 30 (default: drop_features=[wind] + 10 domain_features): colonne (17, 18, 19);
+    # - F = 31 (21 base + 10 domain_features): colonne (18, 19, 20);
+    # - F <= 21: ultime 3 colonne, coerentemente con VegetationDataset.
     if target_col_indices is None:
-        if num_features > N_DEFAULT_FEATURES:
-            t_cols: tuple[int, ...] = tuple(range(N_DEFAULT_FEATURES - N_TARGETS, N_DEFAULT_FEATURES))
+        if num_features == N_DEFAULT_FEATURES - 1 + len(DOMAIN_FEATURE_NAMES):
+            t_cols: tuple[int, ...] = tuple(range(N_DEFAULT_FEATURES - 1 - N_TARGETS, N_DEFAULT_FEATURES - 1))
+        elif num_features > N_DEFAULT_FEATURES:
+            t_cols = tuple(range(N_DEFAULT_FEATURES - N_TARGETS, N_DEFAULT_FEATURES))
         elif num_features >= N_TARGETS:
             t_cols = tuple(range(num_features - N_TARGETS, num_features))
         else:

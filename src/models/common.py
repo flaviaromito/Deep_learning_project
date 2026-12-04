@@ -444,18 +444,35 @@ def extract_clear_sky_trends(
     i2 = vals.gather(dim=1, index=idx2.unsqueeze(1)).squeeze(1)         # (B, 3)
     i3 = vals.gather(dim=1, index=idx3.unsqueeze(1)).squeeze(1)         # (B, 3)
 
-    # Intervalli reali in giorni tra i passaggi (la sequenza history è giornaliera e contigua).
-    dt_recent = (idx3 - idx2).to(dtype).clamp(min=1.0)                  # (B, 3)
-    dt_total = (idx3 - idx1).to(dtype).clamp(min=1.0)                   # (B, 3)
+    # Intervalli in giorni tra i passaggi ricavati da `history_delta_t` se presente:
+    # - con `add_delta_t=True`, `t3 - t2 == idx3 - idx2` (identico bit-a-bit);
+    # - con `add_delta_t=False`, `history_delta_t` è nullo e i canali dipendenti da Δt
+    #   (`rate_*`, `dt_*_norm`) vengono azzerati, evitando leakage temporale nell'ablation.
+    h_dt = batch.get("history_delta_t")
+    if h_dt is not None:
+        h_dt_3 = h_dt.to(device=device, dtype=dtype).unsqueeze(-1).expand(-1, -1, N_TARGETS)
+        t1 = h_dt_3.gather(dim=1, index=idx1.unsqueeze(1)).squeeze(1)   # (B, 3)
+        t2 = h_dt_3.gather(dim=1, index=idx2.unsqueeze(1)).squeeze(1)   # (B, 3)
+        t3 = h_dt_3.gather(dim=1, index=idx3.unsqueeze(1)).squeeze(1)   # (B, 3)
+        raw_dt_recent = t3 - t2                                         # (B, 3)
+        raw_dt_total = t3 - t1                                          # (B, 3)
+    else:
+        raw_dt_recent = (idx3 - idx2).to(dtype)                         # (B, 3)
+        raw_dt_total = (idx3 - idx1).to(dtype)                          # (B, 3)
+
+    has_dt_recent = has_recent & (raw_dt_recent > 0)                    # (B, 3)
+    has_dt_total = has_total & (raw_dt_total > 0)                       # (B, 3)
+    dt_recent = raw_dt_recent.clamp(min=1.0)                            # (B, 3)
+    dt_total = raw_dt_total.clamp(min=1.0)                              # (B, 3)
 
     zeros = torch.zeros_like(i3)
     d_recent = torch.where(has_recent, i3 - i2, zeros)
-    rate_recent = torch.where(has_recent, (i3 - i2) / dt_recent * delta_t_scale, zeros)
+    rate_recent = torch.where(has_dt_recent, (i3 - i2) / dt_recent * delta_t_scale, zeros)
     d_total = torch.where(has_total, i3 - i1, zeros)
-    rate_total = torch.where(has_total, (i3 - i1) / dt_total * delta_t_scale, zeros)
+    rate_total = torch.where(has_dt_total, (i3 - i1) / dt_total * delta_t_scale, zeros)
 
-    dt_recent_norm = torch.where(has_recent, dt_recent / delta_t_scale, zeros)
-    dt_total_norm = torch.where(has_total, dt_total / delta_t_scale, zeros)
+    dt_recent_norm = torch.where(has_dt_recent, dt_recent / delta_t_scale, zeros)
+    dt_total_norm = torch.where(has_dt_total, dt_total / delta_t_scale, zeros)
 
     return torch.cat(
         [

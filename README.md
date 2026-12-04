@@ -343,7 +343,7 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 - **Inversione fenologica Nord–Sud già interna al `train` e driver fisiologici (*FAO-56; Porter & Gawith, 1999*)**: dentro il `train` filtrato la variazione primaverile di clorofilla ha segno opposto a parità di `day_of_year` tra climi mediterranei/semi-aridi (`Csa + BSk`, 60.4% del `train`, già in senescenza ad aprile–maggio) e climi temperati/continentali (`Cfb + Dfb`, 36.8% del `train`, in pieno *green-up*). Poiché `climate` non è utilizzabile in input su regioni inedite, per disambiguare il calendario astronomico vengono affiancati gli indicatori fisiologici canonici dei cereali: **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (equazione di Tetens su $T_{\text{avg}}$ e umidità relativa, miglior predittore meteo singolo sulle colture attive del `train` con $\rho = -0.310$ su $\Delta\text{GNDVI}$ e fino a $\rho = -0.314$ valutato a $T_{\max}$).
 - **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 37.3% delle finestre del `train` filtrato il giorno *clear-sky* $t_0$ presenta comunque nubi sottili/ombre residue (`13.43%` con somma $\ge 20\%$) che causano un rimbalzo ottico apparente a Step 1 (`+0.0151` vs `-0.0114`); inoltre **13 aree su 31** presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestibile tramite `mask_wind_zeros: true` ma superato dalla rimozione completa (`drop_features: [wind]`, `mask_wind_zeros: false`, `F = 30`).
 
-> Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la configurazione promossa dopo gli esperimenti su `val` è `F = 30` (20 feature grezze senza `wind` + 10 feature di dominio), mentre resta da completare l'ablation pulita senza pendenze (`domain_features: []` + `use_trend_features: false`).
+> Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la configurazione promossa dopo gli esperimenti su `val` è `F = 30` (20 feature grezze senza `wind` + 10 feature di dominio), confermata dallo studio ablativo completo in [`docs/ablations.md`](docs/ablations.md) (inclusa l'ablation pulita senza pendenze `abl_mlp_no_domain_no_trends`).
 
 ---
 
@@ -402,7 +402,7 @@ Per ogni epoca addestra sul train, misura la Pinball Loss sulla validazione (il 
 - **Scheduler**: `cosine` (default, il learning rate scende fino a 0 lungo le epoche), `plateau` (lo riduce quando la validazione non migliora) o `none`.
 - **Gradient clipping** (`gradient_clip: 1.0`): limita la norma del gradiente per evitare picchi su batch estremi.
 - **Early stopping** (`early_stopping_patience: 10`): ferma l'addestramento se la validazione non migliora per 10 epoche e restituisce i pesi dell'epoca migliore, non dell'ultima.
-- **Riproducibilità**: `seed` fissa i generatori casuali; due addestramenti con lo stesso seed danno le stesse loss.
+- **Riproducibilità**: `seed` fissa i generatori casuali; a parità di hardware/device, due addestramenti con lo stesso seed danno le stesse loss.
 
 Gli output sono in `runs/<output.experiment_name>/`:
 
@@ -431,11 +431,14 @@ Il modulo [`src/eval.py`](src/eval.py) carica i checkpoint (`load_model_from_che
 python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/residual_mlp_seed42/best.pt runs/gru_encdec_seed42/best.pt runs/transformer_seed42/best.pt
 python main.py eval runs/*/best.pt --splits val id ood_s ood_t --save-preds --calibrate-cqr
 python main.py eval runs/residual_mlp_seed*/best.pt runs/gru_encdec_seed*/best.pt runs/transformer_seed*/best.pt --ensemble --ensemble-name ensemble_3seeds --calibrate-cqr --save-preds
+# Valutazione su uno split esterno non visto in addestramento (es. test set nascosto dei docenti):
+python main.py eval runs/residual_mlp_seed*/best.pt runs/gru_encdec_seed*/best.pt runs/transformer_seed*/best.pt --splits test --split-dir test=DATA/test_hidden --calibrate-cqr --ensemble --ensemble-name ensemble_3seeds --summary-dir runs/eval_summary_test
 ```
 
 Opzioni principali di `main.py eval`:
+- `--split-dir NOME=PERCORSO` *(ripetibile)*: associa uno split esterno (es. il test set nascosto) a una cartella di file `.npz`/`.json`, consentendo di valutare checkpoint già salvati senza riaddestrare né modificare `config.yaml` (in alternativa `eval` eredita automaticamente eventuali nuovi split aggiunti a `data.splits` in `config.yaml`).
 - `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t` e `forecast_date` (pronti per analisi errori ed ensemble).
-- `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (correzione a campione finito, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
+- `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (statistica d'ordine esatta $\lceil (n+1)(1-\alpha) \rceil$ con `method="inverted_cdf"`, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
 - `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$); salvo `--no-plots`, genera automaticamente anche i grafici diagnostici in `<summary_dir>/<ensemble_name>/plots/` (e `plots_cqr/` con `--calibrate-cqr`).
 
 ---
@@ -509,8 +512,9 @@ Tutte le tabelle complete e l'analisi dettagliata sono raccolte in [`docs/ablati
 
 - **Meteo futuro (`use_future_meteo: false`)**: è il segnale singolo più importante (`MASE` su `id` `0.754 → 0.812`, `ood_t` `0.776 → 0.827`, `ood_s` `0.755 → 0.791`) nonostante il rumore sintetico sulle covariate future.
 - **Feature di dominio e trend interni (`domain_features: []`, `use_trend_features: false`)**: secondo impatto più netto (`id` `0.754 → 0.798`, `ood_t` `0.776 → 0.817`, `val` `0.713 → 0.748`).
+- **Codifica temporale continua (`add_delta_t: false`)**: terzo contributo più netto (`id` `0.754 → 0.773`, `ood_s` `0.755 → 0.766`, `ood_t` `0.776 → 0.800`, `-1.9/-3.1` pp Cov80 su tutti e 4 gli split).
 - **Esclusione del vento e coupling**: mantenere `wind` (`id` `0.766` vs `0.754`) o attivare `coupling_weight: 0.1` (`val` `0.732` vs `0.713`, `id` `0.772` vs `0.754`) peggiora sistematicamente rispetto ai default `config.yaml`.
-- **Codifica `Δt`, residualità e gating GLU**: rimuovere `Δt` o la predizione residuale riduce la copertura 80% (`-1.2` / `-2.6` pp) e peggiora `id`/`ood_t`; sul `transformer` togliere il gating GLU rallenta la convergenza (`17` vs `11` epoche) e riduce la copertura 80% pre-CQR di `4–5` pp su tutti gli split.
+- **Residualità e gating GLU**: rimuovere la predizione residuale peggiora `ood_t` (`0.776 → 0.790`) e riduce la copertura 80% (`-1.2/-2.5` pp); sul `transformer` togliere il gating GLU rallenta la convergenza (`17` vs `11` epoche) e riduce la copertura 80% pre-CQR di `4–5` pp su tutti gli split.
 
 ---
 
@@ -520,6 +524,6 @@ Tutte le tabelle complete e l'analisi dettagliata sono raccolte in [`docs/ablati
 - [x] **Metriche ufficiali (`src/metrics.py`)**: integrato lo script fornito dai docenti (MASE sullo stesso split per NDVI/GNDVI/EVI con persistenza = 1.000, Pinball media sui 3 quantili, CRPS trapezoidale su `[0.1, 0.5, 0.9]`).
 - [x] **EDA e Domain EDA aggiornate sul train filtrato**: `python -m src.eda` e `python -m src.domain_eda` rieseguiti sulle 31 aree (`55.298` finestre).
 - [x] **Training multi-seed (`42/43/44`) e valutazione finale**: completati `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec`, `transformer`, CQR su `val` ed `ensemble_3seeds` (9 modelli neurali).
-- [x] **Versioni di Python e delle librerie**: `requirements.txt` e suite di **145 unit test** verdi (`python -m unittest discover tests`).
+- [x] **Versioni di Python e delle librerie**: `requirements.txt` e suite di **149 unit test** verdi (`python -m unittest discover tests`), incluso supporto `--split-dir` per il test set nascosto.
 - [x] **Suite di ablation sulle 31 aree**: completate le 6 varianti su `residual_mlp` + gating GLU su `transformer` + analisi CQR/ensemble in [`docs/ablations.md`](docs/ablations.md) (`configs/ablations_crop60/`).
 - [ ] **Error analysis finale** (per regime, orizzonte reale `target_delta_t`, indice e stagione) e preparazione delle **slide `.pptx`** (12 minuti).

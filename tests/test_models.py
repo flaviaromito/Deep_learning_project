@@ -23,6 +23,7 @@ from src.models import (
     ResidualMLPBaseline,
     build_model,
     infer_num_features,
+    infer_target_history_indices,
 )
 from src.models.common import gather_time_steps
 
@@ -165,6 +166,64 @@ class TestResidualMLPBaseline(unittest.TestCase):
         altered["future_mask"] = torch.ones_like(batch["future_mask"])
         altered["future"] = torch.zeros_like(batch["future"])
         validate_predictions(_make_mlp()(altered), batch_size=4, require_monotonic_quantiles=True)
+
+    def test_no_delta_t_ablation_does_not_leak_history_or_horizon_lengths(self) -> None:
+        # Con add_delta_t=False (tutti i tensori delta_t azzerati), due sequenze con
+        # medie e frazioni osservate identiche ma lunghezze/posizioni target diverse
+        # devono produrre esattamente la stessa predizione (zero leakage di Δt).
+        F = N_DEFAULT_FEATURES
+        b_short = make_dummy_batch(
+            batch_size=1, num_features=F, min_hist_len=12, max_hist_len=12,
+            min_fut_len=15, max_fut_len=15, add_delta_t=False, seed=31,
+        )
+        b_long = make_dummy_batch(
+            batch_size=1, num_features=F, min_hist_len=24, max_hist_len=24,
+            min_fut_len=30, max_fut_len=30, add_delta_t=False, seed=31,
+        )
+        const_h = torch.full((1, 1, F), 0.25)
+        const_f = torch.full((1, 1, F), -0.15)
+        for b, lh, lf, pos in ((b_short, 12, 15, [2, 6, 11]), (b_long, 24, 30, [5, 14, 29])):
+            b["history"] = const_h.expand(1, lh, F).clone()
+            b["history_mask"] = torch.zeros((1, lh, F), dtype=torch.bool)
+            b["history_mask"][:, :, 18:21] = True
+            # Stessa frazione osservata (25%) e stessi valori sui clear-sky per isolare history_len.
+            if lh == 12:
+                obs_idx = [0, 6, 11]
+                obs_vals = torch.tensor([[0.2, 0.3, 0.1], [0.35, 0.4, 0.2], [0.5, 0.55, 0.3]])
+            else:
+                obs_idx = [0, 1, 10, 11, 22, 23]
+                obs_vals = torch.tensor([
+                    [0.2, 0.3, 0.1], [0.2, 0.3, 0.1],
+                    [0.35, 0.4, 0.2], [0.35, 0.4, 0.2],
+                    [0.5, 0.55, 0.3], [0.5, 0.55, 0.3],
+                ])
+            b["history_mask"][0, obs_idx, 18:21] = False
+            b["history"][0, obs_idx, 18:21] = obs_vals
+            b["history"] = b["history"].masked_fill(b["history_mask"], 0.0)
+            b["future"] = const_f.expand(1, lf, F).clone()
+            b["future_mask"] = torch.zeros((1, lf, F), dtype=torch.bool)
+            b["future_mask"][:, :, 18:21] = True
+            b["future"] = b["future"].masked_fill(b["future_mask"], 0.0)
+            b["future_target_positions"] = torch.tensor([pos], dtype=torch.int64)
+            b["last_obs"] = torch.tensor([[0.5, 0.55, 0.3]])
+
+        # 1. Nessun leakage di history_len né di window_len/target_positions.
+        model_no_trends = _make_mlp(num_features=F, use_trend_features=False)
+        torch.testing.assert_close(model_no_trends(b_short), model_no_trends(b_long), atol=1e-6, rtol=1e-6)
+
+        # 2. Anche con use_trend_features=True: cambiare future_target_positions a parità di feature
+        #    non deve cambiare nulla quando add_delta_t=False.
+        b_alt_pos = dict(b_short)
+        b_alt_pos["future"] = const_f.expand(1, 30, F).clone()
+        b_alt_pos["future_mask"] = torch.zeros((1, 30, F), dtype=torch.bool)
+        b_alt_pos["future_mask"][:, :, 18:21] = True
+        b_alt_pos["future"] = b_alt_pos["future"].masked_fill(b_alt_pos["future_mask"], 0.0)
+        b_alt_pos["future_padding_mask"] = torch.zeros((1, 30), dtype=torch.bool)
+        b_alt_pos["future_len"] = torch.tensor([30], dtype=torch.int64)
+        b_alt_pos["future_delta_t"] = torch.zeros((1, 30), dtype=torch.float32)
+        b_alt_pos["future_target_positions"] = torch.tensor([[5, 14, 29]], dtype=torch.int64)
+        model_with_trends = _make_mlp(num_features=F, use_trend_features=True)
+        torch.testing.assert_close(model_with_trends(b_short), model_with_trends(b_alt_pos), atol=1e-6, rtol=1e-6)
 
     def test_loss_decreases_when_overfitting_one_batch(self) -> None:
         # Sanity check: su un solo batch la rete deve riuscire a ridurre molto la loss.
@@ -459,7 +518,11 @@ class TestBuildModel(unittest.TestCase):
 
     def test_every_registered_model_respects_the_contract(self) -> None:
         cfg = copy.deepcopy(load_config())
-        batch = make_dummy_batch(batch_size=4, num_features=infer_num_features(cfg))
+        batch = make_dummy_batch(
+            batch_size=4,
+            num_features=infer_num_features(cfg),
+            target_col_indices=infer_target_history_indices(cfg),
+        )
         for name in MODEL_REGISTRY:
             cfg["model"]["name"] = name
             preds = build_model(cfg).eval()(batch)
@@ -483,7 +546,11 @@ class TestBuildModel(unittest.TestCase):
         cfg["preprocessing"]["drop_features"] = ["wind"]
         expected_f = infer_num_features(cfg)
         model = build_model(cfg).eval()
-        batch = make_dummy_batch(batch_size=4, num_features=expected_f)
+        batch = make_dummy_batch(
+            batch_size=4,
+            num_features=expected_f,
+            target_col_indices=infer_target_history_indices(cfg),
+        )
         validate_predictions(model(batch), batch_size=4)
 
     def test_configuration_errors_are_explicit(self) -> None:
@@ -500,7 +567,11 @@ class TestBuildModel(unittest.TestCase):
     def test_condition_on_last_obs_decoupled_from_residual_and_legacy_compatible(self) -> None:
         cfg = copy.deepcopy(load_config())
         num_features = infer_num_features(cfg)
-        batch = make_dummy_batch(batch_size=4, num_features=num_features)
+        batch = make_dummy_batch(
+            batch_size=4,
+            num_features=num_features,
+            target_col_indices=infer_target_history_indices(cfg),
+        )
 
         for model_name in ("residual_mlp", "gru_encdec", "transformer"):
             # Legacy: residual=False senza condition_on_last_obs -> resta disattivato (compatibilità checkpoint).

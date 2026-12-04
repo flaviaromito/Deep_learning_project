@@ -30,6 +30,7 @@ from src.eval import (
     evaluate_split,
     fit_cqr_offsets,
     load_predictions_npz,
+    parse_split_dirs,
     predict,
     run_evaluation,
     save_predictions_npz,
@@ -39,7 +40,7 @@ from src.eval import (
     write_report,
     write_summary,
 )
-from src.models import build_model, infer_num_features
+from src.models import build_model, infer_num_features, infer_target_history_indices
 from src.preprocessing import ArcsinhScaler
 from src.train import train
 
@@ -53,7 +54,11 @@ def _cfg(model_name: str = "residual_mlp") -> dict:
 
 def _dummy_loader(cfg: dict, n_batches: int = 3, batch_size: int = 8) -> list[dict]:
     num_features = infer_num_features(cfg)
-    return [make_dummy_batch(batch_size, num_features=num_features, seed=100 + i) for i in range(n_batches)]
+    target_cols = infer_target_history_indices(cfg)
+    return [
+        make_dummy_batch(batch_size, num_features=num_features, target_col_indices=target_cols, seed=100 + i)
+        for i in range(n_batches)
+    ]
 
 
 def _scaler() -> ArcsinhScaler:
@@ -257,6 +262,26 @@ class TestCli(unittest.TestCase):
         self.assertEqual([p.as_posix() for p in args.ensemble_members], ["runs/a/best.pt", "runs/b/best.pt"])
         self.assertEqual(args.ensemble_name, "ens_ab")
 
+    def test_eval_parser_and_parse_split_dirs(self) -> None:
+        args = cli._build_parser().parse_args(
+            [
+                "eval",
+                "runs/a/best.pt",
+                "--splits",
+                "test",
+                "--split-dir",
+                "test=DATA/test_hidden",
+                "--split-dir",
+                "extra=/abs/path/extra",
+            ]
+        )
+        parsed = parse_split_dirs(args.split_dir)
+        self.assertEqual(parsed, {"test": "DATA/test_hidden", "extra": "/abs/path/extra"})
+
+        for bad in (["missing_equals"], ["=DATA/x"], ["test="], ["train=DATA/x"], ["val=DATA/x"]):
+            with self.assertRaises(ValueError):
+                parse_split_dirs(bad)
+
 
 class TestCqrEnsembleAndSavePreds(unittest.TestCase):
     def test_fit_and_apply_cqr_offsets(self) -> None:
@@ -282,6 +307,14 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
         wide = np.stack([target - 2.0, target, target + 2.0], axis=-1)
         offsets_wide = fit_cqr_offsets(wide, target, mask, allow_shrink=False)
         np.testing.assert_array_equal(offsets_wide, np.zeros((3, 3)))
+
+    def test_cqr_exact_kth_order_statistic_small_n(self) -> None:
+        # Con n = 9 e alpha = 0.2: k = ceil((9 + 1) * 0.8) = 8 -> 8° valore ordinato (indice 0-based = 7).
+        scores = np.arange(1, 10, dtype=np.float64) * 0.1  # [0.1, 0.2, ..., 0.9]
+        target = scores[:, None, None].repeat(3, axis=1).repeat(3, axis=2)
+        preds = np.zeros((9, 3, 3, 3), dtype=np.float64)
+        offsets = fit_cqr_offsets(preds, target, alpha=0.2)
+        np.testing.assert_allclose(offsets, np.full((3, 3), 0.8), atol=1e-12)
 
     def test_combine_ensemble_predictions_preserves_monotonicity(self) -> None:
         rng = np.random.default_rng(11)
@@ -450,6 +483,33 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             np.testing.assert_array_equal(ens_npz["forecast_date"], np.array(["2021-06-12"] * 8))
             with open(sum_dir / "summary.csv", encoding="utf-8") as f:
                 self.assertEqual(len(list(csv.DictReader(f))), 6 * 4)
+
+            # Test split nascosto esterno (non presente nei checkpoint salvati), con nomi area stile latitudine.
+            hidden_dir = root / "external_hidden_test"
+            hidden_dir.mkdir(parents=True)
+            write_area(hidden_dir, "lat_45_5", 6)
+            hidden_sum = root / "runs" / "summary_hidden"
+            hidden_reports = run_evaluation(
+                [r1.checkpoint_path, r2.checkpoint_path],
+                splits=("test",),
+                split_dirs={"test": hidden_dir},
+                device="cpu",
+                summary_dir=hidden_sum,
+                calibrate_cqr=True,
+                ensemble=True,
+                ensemble_name="ens_hidden",
+                make_plots=False,
+                project_root=root,
+                verbose=False,
+            )
+            self.assertEqual([r["experiment"] for r in hidden_reports], [
+                "mlp_test", "mlp_test+cqr", "pp_test", "pp_test+cqr", "ens_hidden", "ens_hidden+cqr"
+            ])
+            for rep in hidden_reports:
+                self.assertIn("test", rep["splits"])
+                self.assertEqual(rep["splits"]["test"]["n_samples"], 6)
+                self.assertTrue(np.isfinite(rep["splits"]["test"]["overall"]["mase"]))
+                self.assertTrue(np.isfinite(rep["splits"]["test"]["overall"]["crps"]))
 
 
 if __name__ == "__main__":

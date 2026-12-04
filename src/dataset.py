@@ -839,7 +839,17 @@ def build_dataset(
             f"['train', 'val', {', '.join(repr(k) for k in splits_cfg if k != 'train')}]."
         )
 
-    split_dir = data_root / splits_cfg[split_name]
+    raw_path = Path(splits_cfg[split_name])
+    if raw_path.is_absolute():
+        split_dir = raw_path
+    elif (data_root / raw_path).is_dir():
+        split_dir = data_root / raw_path
+    elif (Path(project_root) / raw_path).is_dir():
+        split_dir = Path(project_root) / raw_path
+    elif raw_path.is_dir():
+        split_dir = raw_path.resolve()
+    else:
+        split_dir = data_root / raw_path
     return VegetationDataset(
         split_dir,
         scaler=scaler,

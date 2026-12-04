@@ -172,6 +172,7 @@ lightning_logs/
 
 # --- File di sistema (macOS / Windows) ---
 .DS_Store
+__MACOSX/
 Thumbs.db
 Desktop.ini
 

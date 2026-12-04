@@ -165,13 +165,16 @@ def _summarize_history(
     num_features: int,
     history_len: torch.Tensor,
     delta_t_scale: float,
+    target_delta_t: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Riassume tutta la history in un vettore di dimensione fissa, (B, 2F + 1).
 
     Contiene, per ogni feature:
     - la media sui soli giorni in cui è osservata (i mancanti non contano);
     - la frazione di giorni in cui è osservata;
-    più la lunghezza della history (in giorni, scalata).
+    più la lunghezza della history (in giorni, scalata) — azzerata quando
+    `add_delta_t=False` (`target_delta_t` tutto a zero) per non introdurre
+    leakage temporale nell'ablation senza Δt.
 
     h_feats è l'output di build_step_features: i primi F canali sono i valori
     (0 dove mancanti o padding), i successivi F i flag di presenza.
@@ -184,8 +187,12 @@ def _summarize_history(
     mean_values = values.sum(dim=1) / n_observed.clamp(min=1.0)  # clamp: evita 0/0
     length = history_len.to(h_feats.dtype).unsqueeze(-1)  # (B, 1)
     observed_fraction = n_observed / length
+    scaled_len = length / delta_t_scale
+    if target_delta_t is not None:
+        has_dt = (target_delta_t != 0).any(dim=-1, keepdim=True)
+        scaled_len = torch.where(has_dt, scaled_len, torch.zeros_like(scaled_len))
 
-    return torch.cat([mean_values, observed_fraction, length / delta_t_scale], dim=-1)
+    return torch.cat([mean_values, observed_fraction, scaled_len], dim=-1)
 
 
 def _summarize_future_windows(
@@ -193,6 +200,7 @@ def _summarize_future_windows(
     num_features: int,
     target_positions: torch.Tensor,
     delta_t_scale: float,
+    target_delta_t: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Riassunto causale del futuro: per ogni step, solo i giorni da t0+1 al suo target.
 
@@ -205,7 +213,8 @@ def _summarize_future_windows(
 
     Returns:
         (B, 3, 2F + 1): media delle feature osservate nella finestra, frazione di
-        giorni osservati, lunghezza della finestra (giorni, scalata).
+        giorni osservati, orizzonte della finestra scalato (`target_delta_t / scale`,
+        quindi 0.0 quando `add_delta_t=False`).
     """
     F = num_features
     values = f_feats[..., :F]           # (B, T_f, F)
@@ -218,8 +227,13 @@ def _summarize_future_windows(
 
     mean_values = window_sum / window_observed.clamp(min=1.0)
     observed_fraction = window_observed / window_len
+    scaled_horizon = (
+        target_delta_t.to(f_feats.dtype).unsqueeze(-1) / delta_t_scale
+        if target_delta_t is not None
+        else window_len / delta_t_scale
+    )
 
-    return torch.cat([mean_values, observed_fraction, window_len / delta_t_scale], dim=-1)
+    return torch.cat([mean_values, observed_fraction, scaled_horizon], dim=-1)
 
 
 class ResidualMLPBaseline(nn.Module):
@@ -318,14 +332,18 @@ class ResidualMLPBaseline(nn.Module):
         )  # (B, T_f, 2F + 1)
 
         # --- Blocchi 1-2: uguali per i 3 step (dipendono solo dal passato).
-        history_summary = _summarize_history(h_feats, F, batch["history_len"], self.delta_t_scale)
+        history_summary = _summarize_history(
+            h_feats, F, batch["history_len"], self.delta_t_scale, target_delta_t=batch["target_delta_t"]
+        )
         t0_index = (batch["history_len"] - 1).unsqueeze(1)                 # (B, 1)
         t0_features = gather_time_steps(h_feats, t0_index).squeeze(1)      # (B, 2F + 1)
         past = torch.cat([history_summary, t0_features], dim=-1)          # (B, 2(2F + 1))
         past = past.unsqueeze(1).expand(-1, N_FUTURE, -1)                  # (B, 3, 2(2F + 1))
 
         # --- Blocchi 3-5: specifici di ciascuno step (+ eventuali trend storici ΔI, ΔI/Δt).
-        future_windows = _summarize_future_windows(f_feats, F, positions, self.delta_t_scale)  # (B, 3, 2F + 1)
+        future_windows = _summarize_future_windows(
+            f_feats, F, positions, self.delta_t_scale, target_delta_t=batch["target_delta_t"]
+        )  # (B, 3, 2F + 1)
         target_days = gather_time_steps(f_feats, positions)                                    # (B, 3, 2F + 1)
         horizon = self.time_encoding(batch["target_delta_t"])                                  # (B, 3, time_dim)
 

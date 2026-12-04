@@ -46,10 +46,10 @@ L'obiettivo è misurare il contributo marginale di ciascuna scelta progettuale �
 | `abl_mlp_no_domain_no_trends` | `id` | 0.0886 | 0.0554 | 0.1274 | 0.798 | 0.0185 | 0.0333 | 0.738 |
 | `abl_mlp_no_domain_no_trends` | `ood_s` | 0.1124 | 0.0703 | 0.1558 | 0.763 | 0.0236 | 0.0423 | 0.734 |
 | `abl_mlp_no_domain_no_trends` | `ood_t` | 0.0962 | 0.0596 | 0.1375 | 0.817 | 0.0203 | 0.0363 | 0.711 |
-| `abl_mlp_no_delta_t` | `val` | 0.0668 | 0.0400 | 0.0980 | 0.708 | 0.0133 | 0.0239 | 0.740 |
-| `abl_mlp_no_delta_t` | `id` | 0.0867 | 0.0528 | 0.1214 | 0.761 | 0.0177 | 0.0318 | 0.734 |
-| `abl_mlp_no_delta_t` | `ood_s` | 0.1116 | 0.0689 | 0.1526 | 0.748 | 0.0232 | 0.0416 | 0.720 |
-| `abl_mlp_no_delta_t` | `ood_t` | 0.0942 | 0.0570 | 0.1315 | 0.780 | 0.0194 | 0.0347 | 0.705 |
+| `abl_mlp_no_delta_t` | `val` | 0.0676 | 0.0407 | 0.0996 | 0.720 | 0.0135 | 0.0244 | 0.735 |
+| `abl_mlp_no_delta_t` | `id` | 0.0880 | 0.0537 | 0.1233 | 0.773 | 0.0180 | 0.0323 | 0.739 |
+| `abl_mlp_no_delta_t` | `ood_s` | 0.1148 | 0.0706 | 0.1561 | 0.766 | 0.0237 | 0.0425 | 0.718 |
+| `abl_mlp_no_delta_t` | `ood_t` | 0.0971 | 0.0584 | 0.1347 | 0.800 | 0.0198 | 0.0355 | 0.711 |
 | `abl_mlp_with_wind` | `val` | 0.0676 | 0.0405 | 0.0991 | 0.716 | 0.0134 | 0.0241 | 0.778 |
 | `abl_mlp_with_wind` | `id` | 0.0865 | 0.0532 | 0.1223 | 0.766 | 0.0178 | 0.0319 | 0.751 |
 | `abl_mlp_with_wind` | `ood_s` | 0.1120 | 0.0697 | 0.1542 | 0.757 | 0.0233 | 0.0420 | 0.740 |
@@ -69,9 +69,9 @@ L'obiettivo è misurare il contributo marginale di ciascuna scelta progettuale �
 |---|---|---|---|---|
 | `abl_mlp_no_future_meteo` | `+0.058` / `+0.036` / `+0.051` | `+0.0034` / `+0.0035` / `+0.0031` | `-3.6` / `-5.2` / `-4.0` pp | **Impatto massimo**: senza meteo futuro il modello perde il segnale driver su tutto l'orizzonte e collassa anche sulla calibrazione OOD. |
 | `abl_mlp_no_domain_no_trends` | `+0.044` / `+0.008` / `+0.041` | `+0.0018` / `+0.0004` / `+0.0019` | `-2.1` / `-0.3` / `-2.0` pp | **Secondo impatto**: le 10 feature agrometeo/biofisiche e i trend migliorano nettamente `val`, `id` e l'estrapolazione termica `ood_t`. |
-| `abl_mlp_with_wind` | `+0.012` / `+0.002` / `+0.010` | `+0.0004` / `+0.0001` / `+0.0003` | `-0.8` / `+0.3` / `+0.5` pp | Peggiora su tutti gli split in MASE e CRPS (`val` `+0.003`): ri-conferma sulle 31 aree l'esclusione del vento (`drop_features: [wind]`). |
+| `abl_mlp_no_delta_t` | `+0.019` / `+0.011` / `+0.024` | `+0.0008` / `+0.0006` / `+0.0011` | `-2.0` / `-1.9` / `-2.0` pp | **Terzo impatto (pulito senza leakage di `Δt`)**: senza alcuna informazione temporale (`Δt` azzerato anche in `_summarize_history`, `_summarize_future_windows` e `extract_clear_sky_trends`) peggiorano **tutte** le metriche su **tutti e 4 gli split** (`val` `+0.007` MASE, `-3.1` pp Cov80; `ood_t` `+0.024` MASE, `+0.0011` CRPS). |
 | `abl_mlp_coupling_01` | `+0.018` / `+0.005` / `+0.009` | `+0.0006` / `+0.0001` / `+0.0002` | `-0.2` / `+0.2` / `+0.4` pp | Penalizzare $\Delta\mathrm{NDVI}$–$\Delta\mathrm{GNDVI}$ peggiora tutti e 4 gli split (`val` `+0.019`): il vincolo rigido sopprime la diversa sensibilità alla clorofilla. |
-| `abl_mlp_no_delta_t` | `+0.007` / `-0.007` / `+0.004` | `+0.0003` / `-0.0003` / `+0.0003` | `-2.5` / `-1.7` / `-2.6` pp | Senza `Δt` l'errore medio resta vicino su `val`/`ood_s` ma peggiora su `id`/`ood_t` e la **Copertura 80% cala su tutti e 4 gli split** (`-1.7` / `-2.6` pp). |
+| `abl_mlp_with_wind` | `+0.012` / `+0.002` / `+0.010` | `+0.0004` / `+0.0001` / `+0.0003` | `-0.8` / `+0.3` / `+0.5` pp | Peggiora su tutti gli split in MASE e CRPS (`val` `+0.003`): ri-conferma sulle 31 aree l'esclusione del vento (`drop_features: [wind]`). |
 | `abl_mlp_no_residual` | `+0.004` / `0.000` / `+0.014` | `+0.0001` / `+0.0001` / `+0.0007` | `-1.3` / `-1.2` / `-2.5` pp | Con `condition_on_last_obs: true` la rete può comunque apprendere una skip-connection simile, ma senza residualità esplicita peggiora su `ood_t` (`MASE 0.790` vs `0.776`) e perde copertura su tutti gli split. |
 
 ---
@@ -139,7 +139,7 @@ Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* su
 | **Meteo futuro (`use_future_meteo`)** | Contributo più forte dell'intera pipeline (`-0.058` MASE `id`, `-0.051` `ood_t`) nonostante il rumore sintetico | **Mantenuto** (`true`) |
 | **Feature di dominio + trend** | Miglioramento netto su `val`, `id` (`-0.044` MASE) e `ood_t` (`-0.041` MASE) | **Mantenute** (`10` feature + trend) |
 | **Rimozione vento (`drop_features: [wind]`)** | Includere `wind` peggiora leggermente MASE/CRPS su tutti gli split | **Escluso** (`F = 30`) |
-| **Codifica temporale continua (`Δt`)** | Preserva la calibrazione dell'incertezza (`+1.7` / `+2.6` pp Cov80) e `id`/`ood_t` | **Mantenuta** (`true`) |
+| **Codifica temporale continua (`Δt`)** | Terzo contributo più grande: migliora tutte le metriche su tutti e 4 gli split (`-0.019` MASE `id`, `-0.011` `ood_s`, `-0.024` `ood_t`, `+1.9/+3.1` pp Cov80) | **Mantenuta** (`true`) |
 | **Predizione residuale (`residual`)** | Riduce l'errore in estrapolazione temporale `ood_t` e migliora Cov80 | **Mantenuta** (`true`) |
 | **Coupling `NDVI–GNDVI`** | `coupling_weight: 0.1` peggiora tutti gli split rispetto a `0.0` | **Disattivato** (`0.0`) |
 | **Gating GLU nel Transformer** | Convergenza più rapida (`11` vs `17` epoche) e `+4/5` pp su Copertura 80% | **Mantenuto** (`true`) |

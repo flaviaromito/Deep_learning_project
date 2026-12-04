@@ -7,8 +7,9 @@ Uso:
     python main.py train --epochs 5 --name prova1
     python main.py train --config altra.yaml --output-dir runs/mio_esperimento
 
-    python main.py eval runs/transformer_f31/best.pt          # valuta su id / ood_s / ood_t
+    python main.py eval runs/transformer_seed42/best.pt        # valuta su id / ood_s / ood_t
     python main.py eval runs/*/best.pt --splits val id ood_s ood_t
+    python main.py eval runs/*/best.pt --splits test --split-dir test=DATA/test_hidden --calibrate-cqr --ensemble
 """
 
 from __future__ import annotations
@@ -36,7 +37,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("eval", help="valuta uno o più checkpoint su id / ood_s / ood_t (scala originale)")
     ev.add_argument("checkpoints", nargs="+", type=Path, help="file best.pt da valutare (es. runs/*/best.pt)")
-    ev.add_argument("--splits", nargs="+", default=None, help="split da valutare (default: id ood_s ood_t; anche val)")
+    ev.add_argument("--splits", nargs="+", default=None, help="split da valutare (default: id ood_s ood_t; oppure i nomi in --split-dir)")
+    ev.add_argument(
+        "--split-dir",
+        action="append",
+        default=None,
+        metavar="NOME=PERCORSO",
+        help="associa uno split esterno a una cartella di file .npz/.json (ripetibile, es. --split-dir test=DATA/test_hidden)",
+    )
     ev.add_argument("--device", default="auto", help="auto | cpu | cuda | mps (default: auto)")
     ev.add_argument("--batch-size", type=int, default=None, help="batch size di inferenza (default: training.batch_size)")
     ev.add_argument("--summary-dir", type=Path, default=None, help="cartella del riepilogo (default: runs/eval_summary)")
@@ -82,11 +90,20 @@ def _run_train(args: argparse.Namespace) -> int:
 
 
 def _run_eval(args: argparse.Namespace) -> int:
-    from src.eval import DEFAULT_EVAL_SPLITS, run_evaluation
+    from src.eval import DEFAULT_EVAL_SPLITS, parse_split_dirs, run_evaluation
+
+    split_dirs = parse_split_dirs(args.split_dir)
+    if args.splits:
+        splits = tuple(args.splits)
+    elif split_dirs:
+        splits = tuple(split_dirs.keys())
+    else:
+        splits = DEFAULT_EVAL_SPLITS
 
     run_evaluation(
         args.checkpoints,
-        splits=tuple(args.splits) if args.splits else DEFAULT_EVAL_SPLITS,
+        splits=splits,
+        split_dirs=split_dirs or None,
         device=args.device,
         batch_size=args.batch_size,
         summary_dir=args.summary_dir,

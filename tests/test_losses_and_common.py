@@ -405,6 +405,42 @@ class TestClearSkyTrends(unittest.TestCase):
         torch.testing.assert_close(trends[0, 0:3], torch.tensor([0.1, 0.1, 0.1]))
         torch.testing.assert_close(trends[0, 6:9], torch.tensor([0.4, 0.4, 0.3]))
 
+    def test_zero_history_delta_t_zeroes_rates_and_dt_channels_only(self) -> None:
+        history = torch.zeros(1, 16, 3)
+        h_mask = torch.ones(1, 16, 3, dtype=torch.bool)
+        h_pad = torch.zeros(1, 16, dtype=torch.bool)
+        history[0, 0] = torch.tensor([0.2, 0.1, 0.0])
+        history[0, 10] = torch.tensor([0.5, 0.4, 0.2])
+        history[0, 15] = torch.tensor([0.6, 0.5, 0.3])
+        h_mask[0, [0, 10, 15], :] = False
+
+        # Con history_delta_t attivo (add_delta_t=True): identico al calcolo da indici.
+        h_dt_on = torch.arange(-15, 1, dtype=torch.float32).unsqueeze(0)
+        batch_on = {
+            "history": history,
+            "history_mask": h_mask,
+            "history_padding_mask": h_pad,
+            "history_delta_t": h_dt_on,
+        }
+        trends_on = extract_clear_sky_trends(batch_on, delta_t_scale=30.0)
+        trends_legacy = extract_clear_sky_trends(
+            {"history": history, "history_mask": h_mask, "history_padding_mask": h_pad},
+            delta_t_scale=30.0,
+        )
+        torch.testing.assert_close(trends_on, trends_legacy, atol=0.0, rtol=0.0)
+
+        # Con history_delta_t azzerato (add_delta_t=False): d_recent/d_total e flag invariati,
+        # mentre rate_recent, rate_total, dt_recent_norm e dt_total_norm sono esattamente 0.0.
+        batch_off = dict(batch_on, history_delta_t=torch.zeros(1, 16))
+        trends_off = extract_clear_sky_trends(batch_off, delta_t_scale=30.0)
+        torch.testing.assert_close(trends_off[0, 0:3], torch.tensor([0.1, 0.1, 0.1]))   # d_recent
+        torch.testing.assert_close(trends_off[0, 3:6], torch.zeros(3))                 # rate_recent
+        torch.testing.assert_close(trends_off[0, 6:9], torch.tensor([0.4, 0.4, 0.3]))   # d_total
+        torch.testing.assert_close(trends_off[0, 9:12], torch.zeros(3))                # rate_total
+        torch.testing.assert_close(trends_off[0, 12:15], torch.zeros(3))               # dt_recent_norm
+        torch.testing.assert_close(trends_off[0, 15:18], torch.zeros(3))               # dt_total_norm
+        torch.testing.assert_close(trends_off[0, 18:24], torch.ones(6))                # has_recent / has_total
+
 
 if __name__ == "__main__":
     unittest.main()

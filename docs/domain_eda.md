@@ -104,7 +104,7 @@ Sebbene i target siano filtrati come *clear-sky*, nel **37.3%** delle finestre d
 
 ## 6. Sintesi delle Scelte Progettuali (Derivate Esclusivamente da `train` e Letteratura)
 
-> Tutte le feature derivate sono modulari e disattivabili da `config.yaml` (`domain_features: []`, `mask_wind_zeros: false`): il loro impatto sul nuovo split da 31 aree verrà quantificato tramite ablation dedicata.
+> Tutte le feature derivate sono modulari e disattivabili da `config.yaml` (`domain_features: []`, `mask_wind_zeros: false`): il loro impatto sul nuovo split da 31 aree è stato quantificato nello studio ablativo in [`docs/ablations.md`](ablations.md).
 
 | Evidenza da letteratura e solo `train` | Scelta progettuale sottoposta ad ablation su `val` |
 |---|---|
@@ -113,7 +113,7 @@ Sebbene i target siano filtrati come *clear-sky*, nel **37.3%** delle finestre d
 | Risposta integrata del sistema suolo–pianta–clorofilla | Privilegiare architetture sequenziali causali end-to-end mask-aware (con `delta_t` continuo) rispetto a semplici medie temporali. |
 | Rapporto di asimmetria dei quantili nel `train` da `0.40×` a `2.17×` al crescere di $V(t_0)$ | Condizionare la previsione residua e la testa `MonotonicQuantileHead` su `last_obs` e `target_delta_t`. |
 | Rimbalzo ottico da cirri/ombre residue a $t_0$ (`clouds_t0 > 0` nel 37.3% del `train`) | Includere `cloud_cover_total` e le pendenze storiche clear-sky (`*_slope_clear_sky`) per separare senescenza reale da attenuazione atmosferica. |
-| Bimodalità di `wind == 0` in 13/31 aree del `train` (>95% di zeri, 53.9% complessivo) | Adottato `drop_features: ["wind"]` (`mask_wind_zeros: false`) come default in `config.yaml` (da ri-verificare nelle ablation sulle 31 aree). |
+| Bimodalità di `wind == 0` in 13/31 aree del `train` (>95% di zeri, 53.9% complessivo) | Adottato `drop_features: ["wind"]` (`mask_wind_zeros: false`) come default in `config.yaml` (confermato sulle 31 aree da `abl_mlp_with_wind` in [`docs/ablations.md`](ablations.md)). |
 
 ---
 

@@ -293,7 +293,7 @@ def fit_cqr_offsets(
             )
             n = int(scores.size)
             level = min(1.0, math.ceil((n + 1) * (1.0 - alpha)) / n)
-            q_hat = float(np.quantile(scores, level, method="higher"))
+            q_hat = float(np.quantile(scores, level, method="inverted_cdf"))
             if not allow_shrink:
                 q_hat = max(0.0, q_hat)
             offsets[h, c] = q_hat
@@ -599,6 +599,72 @@ def _mae_by_group(
 # =============================================================================
 
 
+def parse_split_dirs(specs: Sequence[str] | None) -> dict[str, str]:
+    """Analizza argomenti CLI `--split-dir NOME=PERCORSO` in un dizionario `{nome: percorso}`.
+
+    Usato per valutare checkpoint già addestrati su uno split esterno (es. il test
+    nascosto fornito a fine progetto) senza modificare il checkpoint né `config.yaml`:
+
+        --splits test --split-dir test=DATA/test_hidden
+    """
+    out: dict[str, str] = {}
+    if not specs:
+        return out
+    for raw in specs:
+        if "=" not in raw:
+            raise ValueError(
+                f"Formato --split-dir non valido: {raw!r}. Atteso NOME=PERCORSO (es. test=DATA/test_hidden)."
+            )
+        name, path_str = raw.split("=", 1)
+        name = name.strip()
+        path_str = path_str.strip()
+        if not name or not path_str:
+            raise ValueError(
+                f"Formato --split-dir non valido: {raw!r}. Sia NOME che PERCORSO devono essere non vuoti."
+            )
+        if name in ("train", "val"):
+            raise ValueError(
+                f"Impossibile sovrascrivere lo split '{name}' via --split-dir: train/val provengono "
+                "dalla configurazione del checkpoint (stesso scaler e stessa partizione)."
+            )
+        out[name] = path_str
+    return out
+
+
+def _resolve_eval_config(
+    ckpt_cfg: Mapping[str, Any],
+    ordered_splits: Sequence[str],
+    *,
+    split_dirs: Mapping[str, str | Path] | None = None,
+    base_cfg: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Copia `ckpt_cfg` iniettando eventuali cartelle split esterne o definite in `config.yaml`."""
+    eval_cfg = dict(ckpt_cfg)
+    data_cfg = dict(ckpt_cfg.get("data") or {})
+    splits_map = dict(data_cfg.get("splits") or {})
+
+    # Fallback: se uno split richiesto è stato aggiunto a `config.yaml` dopo il training,
+    # lo ereditiamo per i soli split mancanti dalla config salvata nel checkpoint.
+    if base_cfg is not None:
+        base_splits = (base_cfg.get("data") or {}).get("splits") or {}
+        for sp in ordered_splits:
+            if sp not in ("train", "val") and sp not in splits_map and sp in base_splits:
+                splits_map[sp] = base_splits[sp]
+
+    # Override esplicito da CLI/API (`--split-dir NOME=PERCORSO`): ha sempre precedenza.
+    if split_dirs:
+        for name, path in split_dirs.items():
+            if name in ("train", "val"):
+                raise ValueError(
+                    f"Impossibile sovrascrivere lo split '{name}' tramite split_dirs."
+                )
+            splits_map[str(name)] = str(path)
+
+    data_cfg["splits"] = splits_map
+    eval_cfg["data"] = data_cfg
+    return eval_cfg
+
+
 def _data_cache_key(cfg: Mapping[str, Any], include_forecast_dates: bool) -> str:
     """Chiave che identifica i dati prodotti da una configurazione (per riusare i DataLoader)."""
     data_cfg = dict(cfg.get("data") or {})
@@ -621,6 +687,8 @@ def _predict_checkpoint_splits(
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
     include_metadata: bool = False,
+    split_dirs: Mapping[str, str | Path] | None = None,
+    base_cfg: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]:
     """Carica un checkpoint ed esegue l'inferenza (scala originale) sugli split indicati."""
     from src.dataset import PreprocessingConfig, build_dataloaders
@@ -630,7 +698,8 @@ def _predict_checkpoint_splits(
     checkpoint_path = Path(checkpoint_path)
     dev = resolve_device(device)
     model, ckpt = load_model_from_checkpoint(checkpoint_path, device=dev)
-    cfg = ckpt["config"]
+    ordered_splits = tuple(dict.fromkeys(splits))
+    cfg = _resolve_eval_config(ckpt["config"], ordered_splits, split_dirs=split_dirs, base_cfg=base_cfg)
     prep = PreprocessingConfig.from_config(cfg)
 
     # Stesso scaler (solo train) e stesso preprocessing usati in addestramento.
@@ -641,7 +710,6 @@ def _predict_checkpoint_splits(
     # I DataLoader dipendono solo da dati e preprocessing: li riusiamo tra checkpoint compatibili.
     key = _data_cache_key(cfg, include_metadata)
     cache = loader_cache.setdefault(key, {}) if loader_cache is not None else {}
-    ordered_splits = tuple(dict.fromkeys(splits))
     missing = [s for s in ordered_splits if s not in cache]
     if missing:
         if verbose:
@@ -754,8 +822,13 @@ def evaluate_checkpoint(
     project_root: Path = PROJECT_ROOT,
     verbose: bool = True,
     plots_dir: Path | None = None,
+    split_dirs: Mapping[str, str | Path] | None = None,
 ) -> dict[str, Any]:
     """Valuta un checkpoint e salva le figure per split se viene indicata `plots_dir`."""
+    from src.config import load_config
+
+    cfg_file = Path(project_root) / "config.yaml"
+    base_cfg = load_config(cfg_file) if cfg_file.is_file() else None
     meta, pred_sets, preds_raw, last_obs_raw = _predict_checkpoint_splits(
         checkpoint_path,
         splits=splits,
@@ -765,6 +838,8 @@ def evaluate_checkpoint(
         project_root=project_root,
         verbose=verbose,
         include_metadata=plots_dir is not None,
+        split_dirs=split_dirs,
+        base_cfg=base_cfg,
     )
     return _build_report_from_predictions(
         meta,
@@ -873,6 +948,7 @@ def run_evaluation(
     checkpoints: Sequence[str | Path],
     *,
     splits: Sequence[str] = DEFAULT_EVAL_SPLITS,
+    split_dirs: Mapping[str, str | Path] | None = None,
     device: str = "auto",
     batch_size: int | None = None,
     summary_dir: str | Path | None = None,
@@ -893,6 +969,8 @@ def run_evaluation(
     Le figure delle predizioni base si trovano in `<cartella del checkpoint>/eval/plots/`.
 
     Opzioni aggiuntive:
+    - `split_dirs`: dizionario `{nome_split: percorso}` per valutare checkpoint già
+      addestrati su split esterni non presenti nel checkpoint (es. test set nascosto);
     - `save_preds`: salva `predictions_<split>.npz` nella cartella `eval/` di ogni modello;
     - `calibrate_cqr`: stima gli offset CQR sulla sola validazione (`val`) e aggiunge il
       report `<experiment>+cqr` salvando `metrics_cqr.json`;
@@ -920,7 +998,8 @@ def run_evaluation(
     requested_splits = tuple(dict.fromkeys(splits))
     needed_splits = tuple(dict.fromkeys((*requested_splits, "val"))) if calibrate_cqr else requested_splits
 
-    base_cfg = load_config()
+    cfg_file = Path(project_root) / "config.yaml"
+    base_cfg = load_config(cfg_file) if cfg_file.is_file() else load_config()
     runs_dir = Path(project_root) / base_cfg.get("output", {}).get("dir", "runs")
 
     loader_cache: dict[str, dict[str, Any]] = {}
@@ -938,6 +1017,8 @@ def run_evaluation(
                 project_root=project_root,
                 verbose=verbose,
                 include_metadata=make_plots or save_preds,
+                split_dirs=split_dirs,
+                base_cfg=base_cfg,
             )
         return cached_outputs[resolved]
 
