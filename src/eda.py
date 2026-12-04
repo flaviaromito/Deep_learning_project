@@ -35,6 +35,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if __package__ is None:
     sys.path.insert(0, str(PROJECT_ROOT))
 from src.config import load_config
+from src.preprocessing import resolve_train_areas
 
 
 def apply_arcsinh_scaler(x: np.ndarray, mean: np.ndarray, var: np.ndarray, eps: float) -> np.ndarray:
@@ -42,8 +43,15 @@ def apply_arcsinh_scaler(x: np.ndarray, mean: np.ndarray, var: np.ndarray, eps: 
     return np.arcsinh(z)
 
 
-def inspect_split(split_name: str, split_dir: Path, feature_names: list[str], target_names: list[str]) -> dict:
-    npz_files = sorted(split_dir.glob("*.npz"))
+def inspect_split(
+    split_name: str,
+    split_dir: Path,
+    feature_names: list[str],
+    target_names: list[str],
+    *,
+    allowed_areas: set[str] | None = None,
+) -> dict:
+    npz_files = [p for p in sorted(split_dir.glob("*.npz")) if allowed_areas is None or p.stem in allowed_areas]
     areas = [p.stem for p in npz_files]
 
     area_counts = {}
@@ -556,7 +564,13 @@ def main() -> None:
 
     # Leggi feature_names e target_names dal primo json di area del train (escludendo scaler.json)
     train_dir = data_root / splits_map["train"]
-    first_json = [p for p in sorted(train_dir.glob("*.json")) if p.name != "scaler.json"][0]
+    train_allowed = resolve_train_areas(cfg, project_root=PROJECT_ROOT)
+    train_allowed_set = set(train_allowed) if train_allowed is not None else None
+    train_jsons = [
+        p for p in sorted(train_dir.glob("*.json"))
+        if p.name != "scaler.json" and (train_allowed_set is None or p.stem in train_allowed_set)
+    ]
+    first_json = train_jsons[0]
     with open(first_json, "r", encoding="utf-8") as f:
         meta = json.load(f)
     feature_names = meta["feature_names"]
@@ -565,7 +579,10 @@ def main() -> None:
     results = {}
     for split_key, folder_name in splits_map.items():
         print(f"Analisi split '{split_key}' ({folder_name})...", flush=True)
-        results[split_key] = inspect_split(split_key, data_root / folder_name, feature_names, target_names)
+        allowed = train_allowed_set if split_key == "train" else None
+        results[split_key] = inspect_split(
+            split_key, data_root / folder_name, feature_names, target_names, allowed_areas=allowed
+        )
 
     # Overlap aree tra split
     area_sets = {k: set(v["areas"]) for k, v in results.items()}
@@ -592,6 +609,7 @@ def main() -> None:
         "feature_names": feature_names,
         "target_names": target_names,
         "scaler_mode": scaler["mode"],
+        "train_areas_filter": list(train_allowed) if train_allowed is not None else None,
         "area_overlaps": overlaps,
         "unseen_climates_vs_train": unseen_climates,
         "splits": {

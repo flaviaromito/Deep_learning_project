@@ -90,14 +90,17 @@ Si addestra **una sola volta** e poi si misura quanto il modello generalizza nel
 
 | Split | Ruolo | Dove | Quando | Campioni (traccia) | Campioni (nostra EDA su `DATA/`) |
 |---|---|---|---|---|---|
-| `train` | Addestramento | Regioni di training | 2017–2020 (fino al 30/05/2020) | 55.338 *(refuso)* | **104.699** (84 aree) |
-| `id` | Test in-distribution | Vicino alle località di training | 2020 | 3.336 | 3.336 |
-| `ood-s` | Test con spostamento spaziale | **Regioni mai viste** | 2017–2019 | 25.619 | 25.576 |
-| `ood-t` | Test con spostamento temporale | Stesse località di `id` | **2021–2022** | 6.512 | 6.511 |
+| `train` | Addestramento | Regioni di training (`crop >= 60%`) | 2017–2020 (fino al 30/05/2020) | 55.338 | **55.298** (31 aree selezionate su 84; 80% train = 44.381 / 20% val = 10.917) |
+| `id` | Test in-distribution (`val_chopped_multi_output_clear_sky`) | Vicino alle località di training | 2020 | 3.336 | 3.336 (80 aree) |
+| `ood-s` | Test con spostamento spaziale | **Regioni mai viste** (celle latitudine) | 2017–2019 | 25.619 | 25.576 (50 aree) |
+| `ood-t` | Test con spostamento temporale | Stesse località di `id` | **2021–2022** | 6.512 | 6.511 (80 aree) |
 | *hidden* | Valutazione finale | Tenuto dai docenti, mai rilasciato | – | – | – |
 
-> ℹ️ **Nota sugli split**: i numeri riportati nella traccia per il `train` (55.338 campioni, 2017–2019) contengono un **refuso confermato**. Vanno utilizzati **tutti i dati presenti nei vari split** in `DATA/` così come forniti (104.699 campioni per `train`, 3.336 per `id`, 25.576 per `ood-s`, 6.511 per `ood-t`), senza applicare filtri temporali o sottocampionamenti.
-> Inoltre, poiché il `train` si estende fino al `30/05/2020`, `1.378` finestre su `3.336` (`41.3%`) di `id` hanno `history_end <= 2020-05-30` (e `171` condividono la coppia `(area, history_end)`), pur provenendo da minicubi/CSV completamente disgiunti (`0` file `.csv` in comune): `id` valuta quindi la generalizzazione su parcelle vicine a quelle di training, mentre **`ood_t`** (`2021–2022`) rappresenta il test temporale rigorosamente pulito e **`ood_s`** il test spaziale su regioni inedite.
+> ℹ️ **Chiarimenti ufficiali sugli split**:
+> - La cartella `DATA/train_multi_output_clear_sky/` contiene tutte le 84 aree disponibili (`104.699` finestre fino al `30/05/2020`), ma per rendere i risultati comparabili con il modello di riferimento dei docenti il **solo split di training** viene filtrato alle **31 aree con terreno coltivabile $\ge 60\%$** elencate in [`configs/train_crop60_tiles.txt`](configs/train_crop60_tiles.txt) (**55.298 finestre**, in linea con il numero della traccia), divise **80/20** in addestramento (`44.381` finestre, 20 aree) e validazione interna (`10.917` finestre, 11 aree). Gli split di test (`id`, `ood_s`, `ood_t` e il test finale nascosto) **non vanno filtrati**.
+> - La presenza di dati del **2020** nel `train` (fino al `30/05/2020`) è valida e non va rimossa; la cache `val_chopped_multi_output_clear_sky` corrisponde allo split **`id`** (non alla validazione interna).
+> - Il futuro **test set nascosto** avrà lo stesso formato `.npz`/`.json` per area (incluse `target` e `target_mask`), con nomi area a celle di latitudine come in `ood_s`.
+> - Poiché il `train` si estende fino al `30/05/2020`, alcune finestre di `id` condividono il periodo primaverile 2020 su minicubi `.csv` disgiunti, mentre **`ood_t`** (`2021–2022`) è il test temporale rigorosamente disgiunto e **`ood_s`** il test spaziale su regioni inedite.
 
 Regole:
 - Si addestra **solo sullo split `train`**.
@@ -167,7 +170,7 @@ Tutti gli iperparametri e i percorsi del progetto sono centralizzati nel file [`
 ### Sezioni principali di `config.yaml`
 
 - **`seed`**: seme per la riproducibilità degli esperimenti.
-- **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), frazione e criterio di validazione (`val_fraction`, `val_split_by`, `val_balance_climate`, `val_split_seed` per mantenere fissa la partizione geografica anche nei run multi-seed), `num_workers`.
+- **`data`**: percorso della cartella `DATA/`, nomi degli split (`train`, `id`, `ood_s`, `ood_t`), file dello scaler del train (`scaler_file`), filtro delle 31 aree di train `crop >= 60%` (`train_areas_file: configs/train_crop60_tiles.txt`, applicato al solo train/val), frazione e criterio di validazione (`val_fraction: 0.20`, `val_split_by: area`, `val_balance_climate: true`, `val_split_seed: 42` per mantenere fissa la partizione geografica anche nei run multi-seed), `num_workers`.
 - **`preprocessing`**: normalizzazione di feature e target, riempimento dei NaN, convenzione delle maschere, padding dinamico, `use_future_meteo`, `drop_features` (default attuale `["wind"]` promosso dopo validazione multi-seed su `val`, `F = 30`), `add_delta_t`, `mask_wind_zeros` (default `false` perché `wind` è già rimossa) e `domain_features` (10 feature biofisiche della clorofilla e agrometeo derivate). Il significato di ogni parametro è in [`docs/batch_contract.md`](docs/batch_contract.md), sezione 5, e lo studio fisico è in [`docs/domain_eda.md`](docs/domain_eda.md).
 - **`task`**: vincoli fissati dalla traccia (`targets`, `n_past`, `n_future`, `quantiles`) — **da non modificare**.
 - **`model`**: modello da usare (`name`: `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec` oppure `transformer`) e parametri di ciascun modello nel blocco `params.<nome>` (tra cui `condition_on_last_obs` per controllare la skip-connection di `last_obs` sulla testa indipendentemente da `residual`). Viene letto solo il blocco del modello scelto, quindi per cambiare modello basta cambiare `name`.
@@ -217,6 +220,8 @@ python -m unittest discover tests
 ```
 .
 ├── config.yaml                 # configurazione unica (iperparametri e percorsi)         [fatto]
+├── configs/
+│   └── train_crop60_tiles.txt  # elenco delle 31 aree train con crop >= 60%            [fatto]
 ├── requirements.txt            # dipendenze con versioni fissate                         [fatto]
 ├── main.py                     # punto di ingresso (comandi train ed eval)               [fatto]
 ├── docs/
@@ -231,7 +236,7 @@ python -m unittest discover tests
 │   ├── domain_eda.py           # Domain EDA (spettroscopia clorofilla, VPD, fenologia)   [fatto]
 │   ├── preprocessing.py        # ArcsinhScaler, split train/val, feature di dominio      [fatto]
 │   ├── dataset.py              # VegetationDataset CSR, padding dinamico, DataLoader     [fatto]
-│   ├── metrics.py              # RMSE, MAE, WMAPE, MASE, CRPS, pinball, coverage         [fatto]
+│   ├── metrics.py              # script ufficiale docenti (last_observation, metrics)    [fatto]
 │   ├── losses.py               # Pinball Loss e build_loss()                             [fatto]
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint  [fatto]
 │   ├── eval.py                 # valutazione, CQR post-hoc su val, ensemble e summary     [fatto]
@@ -277,11 +282,11 @@ Tutto il team lavora sullo stesso contratto, descritto per intero in [`docs/batc
 
 ## 6. Risultati dell'EDA
 
-Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 4 split. I controlli di integrità sono passati senza errori (0 mismatch tra maschere e `NaN`).
+Riassunto dell'analisi eseguita con `python -m src.eda` sui 4 split (con il solo `train` filtrato alle 31 aree `crop >= 60%` da `configs/train_crop60_tiles.txt`). I controlli di integrità sono passati senza errori (0 mismatch tra maschere e `NaN`).
 
 | Split | Aree | Campioni | Intervallo date | `hist_len` mediana (max) | `fut_len` mediana (max) |
 |---|---|---|---|---|---|
-| `train` | 84 | 104.699 | 2017-05-14 … 2020-05-30 | 11 (66) | 20 (70) |
+| `train` *(crop ≥ 60%)* | 31 | 55.298 | 2017-06-14 … 2020-05-30 | 11 (46) | 20 (70) |
 | `id` | 80 | 3.336 | 2020-01-11 … 2020-12-09 | 16 (71) | 20 (105) |
 | `ood_s` | 50 | 25.576 | 2017-01-10 … 2019-12-09 | 16 (126) | 20 (115) |
 | `ood_t` | 80 | 6.511 | 2021-01-10 … 2022-12-09 | 11 (71) | 20 (90) |
@@ -290,19 +295,19 @@ Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 
 
 - Ogni `history` contiene esattamente 3 osservazioni clear-sky, la prima al giorno 0 e la terza all'ultimo giorno; le sequenze sono giornaliere e contigue.
 - L'orizzonte effettivo dei 3 target ha mediana 5, 10 e 20 giorni (step 1, 2, 3) nel train, con code molto lunghe fuori distribuzione (fino a 105–115 giorni). I 14 giorni "nominali" sono solo un'approssimazione.
-- Gli split `id` e `ood_t` condividono 80 aree, tutte presenti nel train. `train` e `ood_s` non hanno aree in comune (`ood_s` è raggruppato per fasce di latitudine, 36.25–60.75).
-- Le aree nel train sono molto sbilanciate: `29SND` da sola ha 9.467 campioni (9%), mentre `30UWD` ne ha 3 e `30UUA` 4.
+- Tutte e 31 le aree di train ricadono tra le 80 aree di `id` e `ood_t`; le altre 49 aree (tra cui le classi `Csb` e `Dfc`) non sono presenti nel train filtrato. `train` e `ood_s` non hanno aree in comune (`ood_s` è raggruppato per fasce di latitudine, `36.25–60.75`).
+- Le aree nel train filtrato sono sbilanciate: `29SND` da sola ha 9.467 campioni (17.1%), mentre `33VWE` ne ha 171.
 
 **Target**
 
 - Tutti i valori sono in $[-1, 1]$, senza `NaN`.
-- Correlazione molto forte tra gli indici nel train: NDVI–GNDVI 0.949, NDVI–EVI 0.885, GNDVI–EVI 0.797. Questo giustifica un modello **multi-task condiviso** che preveda i tre indici insieme.
-- Shift spaziale evidente in `ood_s` (NDVI medio 0.489 contro 0.446 del train; EVI medio 0.380 contro 0.322).
+- Correlazione molto forte tra gli indici nel train filtrato: NDVI–GNDVI `0.950`, NDVI–EVI `0.881`, GNDVI–EVI `0.791`. Questo giustifica un modello **multi-task condiviso** che preveda i tre indici insieme.
+- Shift spaziale evidente in `ood_s` (NDVI medio `0.489` contro `0.430` sulle 31 aree del train; EVI medio `0.380` contro `0.317`).
 
 **Insidie strutturali e di schema individuate**
 
-1. **`climate` è `"unknown"` nel 100% di `ood_s`** (nel train è lo 0.5%): per vincolo di schema non va mai usata come input, ma solo per diagnostica e per stratificare la validazione interna.
-2. **Anomalia strumentale sul vento nel `train`**: già dentro il `train` 32 aree su 84 presentano `wind == 0.0` in >95% dei giorni (52.3% complessivo del `train`, contro valori fisiologici positivi nelle altre 52 aree e negli altri split), indice di stazioni anemometriche E-OBS mancanti codificate come `0.0` anziché `NaN`.
+1. **`climate` è `"unknown"` nel 100% di `ood_s`** (e `Csb`/`Dfc` risultano *unseen* rispetto alle 6 classi presenti nelle 31 aree di train): per vincolo di schema non va mai usata come input, ma solo per diagnostica e per stratificare la validazione interna.
+2. **Anomalia strumentale sul vento nel `train`**: già dentro il `train` filtrato **13 aree su 31** presentano `wind == 0.0` in >95% dei giorni (`53.9%` complessivo sulle 31 aree, contro valori fisiologici positivi nelle altre aree e negli altri split), indice di stazioni anemometriche E-OBS mancanti codificate come `0.0` anziché `NaN`.
 3. **`NaN` sulle variabili meteo**: i `NaN` non riguardano solo gli indici clear-sky ma anche i sensori meteo (già presenti nel `train` e 3–6 volte più frequenti nella diagnostica di `id` e `ood_t`). In linea con i vincoli della traccia, il modello riceve sempre le maschere element-wise complete (`history_mask`, `future_mask`).
 4. **Rumore del meteo futuro crescente con l'orizzonte**: nel `train` il rumore sintetico sulle previsioni meteo passa da circa il 5–10% della deviazione standard al giorno +1 fino a circa il 10–21% al giorno +25.
 
@@ -312,7 +317,7 @@ Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 
 
 | Split | NDVI | GNDVI | EVI |
 |---|---|---|---|
-| `train` | 0.061 (0.048 / 0.061 / 0.074) | 0.050 (0.043 / 0.049 / 0.057) | 0.056 (0.045 / 0.055 / 0.067) |
+| `train` *(31 aree)* | 0.062 (0.049 / 0.062 / 0.075) | 0.052 (0.045 / 0.051 / 0.059) | 0.056 (0.045 / 0.056 / 0.068) |
 | `id` | 0.074 (0.060 / 0.074 / 0.088) | 0.061 (0.054 / 0.062 / 0.069) | 0.072 (0.060 / 0.072 / 0.086) |
 | `ood_s` | 0.095 (0.077 / 0.096 / 0.113) | 0.081 (0.070 / 0.081 / 0.092) | 0.100 (0.081 / 0.100 / 0.119) |
 | `ood_t` | 0.077 (0.062 / 0.076 / 0.093) | 0.065 (0.057 / 0.064 / 0.074) | 0.077 (0.063 / 0.076 / 0.091) |
@@ -321,7 +326,7 @@ Riassunto dell'analisi eseguita con `python -m src.eda` su tutti i campioni dei 
 
 | Split | NDVI | GNDVI | EVI |
 |---|---|---|---|
-| `train` | 0.101 | 0.089 | 0.095 |
+| `train` *(31 aree)* | 0.102 | 0.092 | 0.096 |
 | `id` | 0.120 | 0.108 | 0.125 |
 | `ood_s` | 0.152 | 0.138 | 0.162 |
 | `ood_t` | 0.125 | 0.114 | 0.127 |
@@ -330,11 +335,11 @@ Un modello utile deve scendere chiaramente sotto questi valori, soprattutto su `
 
 ### Studio del dominio sulla Clorofilla (Domain EDA)
 
-Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_eda.md), generato con `python -m src.domain_eda`) ha tradotto la letteratura biofisica/agronomica e l'analisi empirica sul **solo split `train`** ($N = 104.699$, zero *test-set peeking*) in un set modulare di feature derivate attivabili per ablation da `config.yaml`:
+Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_eda.md), generato con `python -m src.domain_eda`) ha tradotto la letteratura biofisica/agronomica e l'analisi empirica sul **solo split `train` filtrato** ($N = 55.298$ su 31 aree, zero *test-set peeking*) in un set modulare di feature derivate attivabili per ablation da `config.yaml`:
 
-- **Saturazione di Beer-Lambert e indici spettrali derivati (*Gitelson et al., 1996, 2003*)**: nel `train`, sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.7%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+11.0%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.565$.
-- **Inversione fenologica Nord–Sud già interna al `train` e driver fisiologici (*FAO-56; Porter & Gawith, 1999*)**: dentro il `train` la variazione primaverile di clorofilla ha segno opposto a parità di `day_of_year` tra climi mediterranei/semi-aridi (`Csa + BSk`, 57.2% del `train`, già in senescenza ad aprile–maggio) e climi temperati/continentali/boreali (`Cfb + Dfb + Dfc`, 36.3% del `train`, in pieno *green-up*). Poiché `climate` non è utilizzabile in input su regioni inedite, per disambiguare il calendario astronomico vengono affiancati gli indicatori fisiologici canonici dei cereali: **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (equazione di Tetens su $T_{\text{avg}}$ e umidità relativa, miglior predittore meteo singolo sulle colture attive del `train` con $\rho = -0.282$ su $\Delta\text{GNDVI}$ e fino a $\rho = -0.288$ valutato a $T_{\max}$).
-- **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 34.0% delle finestre del `train` il giorno *clear-sky* $t_0$ presenta nubi sottili/ombre residue (`cloud_cover_total > 0`) che causano un rimbalzo ottico apparente a Step 1; inoltre già all'interno del `train` 32 aree su 84 presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestibile tramite `mask_wind_zeros: true` ma superato dalla rimozione completa (`drop_features: [wind]`, `mask_wind_zeros: false`, `F = 30`) promossa dopo la validazione multi-seed su `val`.
+- **Saturazione di Beer-Lambert e indici spettrali derivati (*Gitelson et al., 1996, 2003*)**: nel `train`, sopra $\text{EVI} > 0.50$ la sensibilità dell'NDVI crolla del **−55.1%** per saturazione della banda Red, mentre il *Chlorophyll Index Green* $\text{CI}_{\text{green}} = \frac{2\,\text{GNDVI}}{1 - \text{GNDVI}}$ cresce linearmente (**+8.7%**) e il rapporto ricostruito $\text{Green}/\text{Red}$ individua la soglia ottica suolo/chioma verde a $\text{NDVI} \approx 0.560$.
+- **Inversione fenologica Nord–Sud già interna al `train` e driver fisiologici (*FAO-56; Porter & Gawith, 1999*)**: dentro il `train` filtrato la variazione primaverile di clorofilla ha segno opposto a parità di `day_of_year` tra climi mediterranei/semi-aridi (`Csa + BSk`, 60.4% del `train`, già in senescenza ad aprile–maggio) e climi temperati/continentali (`Cfb + Dfb`, 36.8% del `train`, in pieno *green-up*). Poiché `climate` non è utilizzabile in input su regioni inedite, per disambiguare il calendario astronomico vengono affiancati gli indicatori fisiologici canonici dei cereali: **GDD** ($\max(0, T_{\text{avg}} - 5)$), **Heat Stress** ($\max(0, T_{\max} - 30)$), **DTR** e **VPD** (equazione di Tetens su $T_{\text{avg}}$ e umidità relativa, miglior predittore meteo singolo sulle colture attive del `train` con $\rho = -0.310$ su $\Delta\text{GNDVI}$ e fino a $\rho = -0.314$ valutato a $T_{\max}$).
+- **Nubi residue a $t_0$ e bimodalità `wind == 0` nel `train`**: nel 37.3% delle finestre del `train` filtrato il giorno *clear-sky* $t_0$ presenta comunque nubi sottili/ombre residue (`13.43%` con somma $\ge 20\%$) che causano un rimbalzo ottico apparente a Step 1 (`+0.0151` vs `-0.0114`); inoltre **13 aree su 31** presentano `wind == 0` in >95% dei giorni (stazioni E-OBS mancanti codificate con `0.0`), gestibile tramite `mask_wind_zeros: true` ma superato dalla rimozione completa (`drop_features: [wind]`, `mask_wind_zeros: false`, `F = 30`).
 
 > Tutte le trasformazioni e statistiche di scaling delle feature derivate sono stimate **esclusivamente sul `train`**; la configurazione promossa dopo gli esperimenti su `val` è `F = 30` (20 feature grezze senza `wind` + 10 feature di dominio), mentre resta da completare l'ablation pulita senza pendenze (`domain_features: []` + `use_trend_features: false`).
 
@@ -345,8 +350,12 @@ Lo studio di dominio (dettagli e formule in [`docs/domain_eda.md`](docs/domain_e
 La pipeline di addestramento ([`src/train.py`](src/train.py)) e valutazione ([`src/eval.py`](src/eval.py)) è completamente operativa end-to-end tramite [`main.py`](main.py):
 
 - **Addestramento**: `python main.py train`, con parametri letti da `config.yaml` (dettagli nella sezione "Training loop" qui sotto).
-- **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py), [`src/eval.py`](src/eval.py)): `evaluate_predictions` calcola RMSE, MAE, WMAPE, MASE, CRPS, pinball loss e copertura all'80% (sia complessivi sia per coppia orizzonte/indice) sulla scala originale (de-normalizzando le predizioni `(B, 3, 3, 3)` sull'asse target tramite `ArcsinhScaler.inverse_transform_predictions` in [`src/preprocessing.py`](src/preprocessing.py)); `evaluate_predictions_by_group` calcola anche la macro-media per area (utile su `ood_s` per evitare che le aree più grandi dominino).
-- **Validazione**: sottoinsieme del train separato **per area** (`val_split_by: area`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`, con seme di split fissato da `data.val_split_seed`).
+- **Valutazione e metriche** ([`src/metrics.py`](src/metrics.py), [`src/eval.py`](src/eval.py)): `src/metrics.py` implementa lo script ufficiale dei docenti (`last_observation` e `metrics`), richiamato da `evaluate_split` separatamente per **NDVI**, **GNDVI** ed **EVI** dopo aver de-normalizzato `(B, 3, 3, 3)` sulla scala originale (`ArcsinhScaler.inverse_transform_predictions` in [`src/preprocessing.py`](src/preprocessing.py)) e impostato `np.nan` dove `target_mask == True` (escludendo `|target| > 1.0`):
+  - **MASE** calcolata sullo **stesso split valutato** rispetto alla persistenza (`last_obs_raw`), cosicché la persistenza ha **MASE = 1.000** per costruzione;
+  - **Pinball Loss** come media sui tre quantili (`[0.1, 0.5, 0.9]`);
+  - **CRPS** come `2 * trapezoid(rho, [0.1, 0.5, 0.9])`;
+  - riporta anche `mse`, `rmse`, `mae`, `wmape`, `coverage`, `interval_width`, `crossing_rate`, metriche per `(step, indice)` e `macro_by_area` (media non pesata per area).
+- **Validazione**: sottoinsieme del train (dalle sole 31 aree filtrate) separato **per area** (`val_split_by: area`, `val_fraction: 0.20`), bilanciato per numero di campioni e classi di Köppen (`val_balance_climate: true`, con seme fisso `data.val_split_seed: 42`).
 - **Riferimenti**: persistenza deterministica (`persistence`), persistenza probabilistica (`probabilistic_persistence`) e modello dei docenti.
 
 ### Loss e componenti comuni dei modelli
@@ -414,12 +423,12 @@ La `probabilistic_persistence` e la `persistence` non hanno parametri ottimizzat
 
 ### Valutazione, Calibrazione CQR ed Ensemble
 
-Il modulo [`src/eval.py`](src/eval.py) carica i checkpoint (`load_model_from_checkpoint`), riusa lo stesso preprocessing e scaler del train, riporta le predizioni sulla scala originale e salva i report JSON (`eval/metrics.json`) più le tabelle comparative (`summary.csv`, `summary.md`). La scala della **MASE** è fissata al MAE della persistenza sull'intero split `train` (`NDVI = 0.0610`, `GNDVI = 0.0498`, `EVI = 0.0557`, salvata in `runs/mase_scale_train.json`).
+Il modulo [`src/eval.py`](src/eval.py) carica i checkpoint (`load_model_from_checkpoint`), riusa lo stesso preprocessing e scaler del train, riporta le predizioni sulla scala originale e salva i report JSON (`eval/metrics.json`) più le tabelle comparative (`summary.csv`, `summary.md`). Tutte le metriche seguono lo script ufficiale in [`src/metrics.py`](src/metrics.py) (MASE rispetto a `last_obs_raw` sullo stesso split, Pinball media sui 3 quantili, CRPS integrata su `[0.1, 0.5, 0.9]`).
 
 ```bash
-python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/residual_mlp_f31/best.pt runs/gru_encdec_f31/best.pt runs/transformer_f31/best.pt
+python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/residual_mlp_seed42/best.pt runs/gru_encdec_seed42/best.pt runs/transformer_seed42/best.pt
 python main.py eval runs/*/best.pt --splits val id ood_s ood_t --save-preds --calibrate-cqr
-python main.py eval runs/residual_mlp_f31/best.pt runs/transformer_f31/best.pt runs/gru_encdec_f31/best.pt --ensemble --calibrate-cqr --save-preds
+python main.py eval runs/residual_mlp_seed*/best.pt runs/gru_encdec_seed*/best.pt runs/transformer_seed*/best.pt --ensemble --ensemble-name ensemble_3seeds --calibrate-cqr --save-preds
 ```
 
 Opzioni principali di `main.py eval`:
@@ -453,52 +462,53 @@ Il MAE per gruppo è calcolato sulla scala originale, sui target validi dei tre 
 
 Usa `--splits id` per valutare solo lo split ID o `--no-plots` per esportare solo le metriche e le tabelle standard.
 
-### Confronto iniziale sui modelli di default (`seed=42`, `F=31`, da `runs/eval_summary/summary.md`)
+### Risultati ufficiali su 31 aree (`crop >= 60%`, val 20%, `F = 30`, multi-seed `42/43/44`)
 
-| Esperimento | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |
+Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([`src/metrics.py`](src/metrics.py), dettaglio completo in `runs/eval_summary/summary.md` e `summary.csv`). Per le architetture neurali sono riportate media ± deviazione standard su 3 seed (`42, 43, 44`) con calibrazione CQR stimata esclusivamente su `val`, confrontate con le baseline e con l'ensemble multi-seed a 9 modelli (`ensemble_3seeds+cqr`).
+
+| Modello | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |
 |---|---|---|---|---|---|---|---|---|
-| `persistence` | `id` | 0.1178 | 0.0693 | 0.1549 | 1.249 | 0.0346 | 0.0693 | 0.000 |
-| `persistence` | `ood_s` | 0.1510 | 0.0920 | 0.1990 | 1.659 | 0.0460 | 0.0920 | 0.000 |
-| `persistence` | `ood_t` | 0.1222 | 0.0729 | 0.1641 | 1.315 | 0.0365 | 0.0729 | 0.000 |
-| `probabilistic_persistence` | `id` | 0.1181 | 0.0692 | 0.1548 | 1.247 | 0.0256 | 0.0510 | 0.738 |
-| `probabilistic_persistence` | `ood_s` | 0.1513 | 0.0920 | 0.1990 | 1.660 | 0.0344 | 0.0691 | 0.665 |
-| `probabilistic_persistence` | `ood_t` | 0.1225 | 0.0728 | 0.1639 | 1.314 | 0.0269 | 0.0538 | 0.728 |
-| `residual_mlp_f31` | `id` | 0.0838 | 0.0506 | 0.1133 | 0.912 | 0.0169 | 0.0341 | 0.742 |
-| `residual_mlp_f31` | `ood_s` | 0.1106 | 0.0670 | 0.1449 | 1.207 | 0.0225 | 0.0453 | 0.729 |
-| `residual_mlp_f31` | `ood_t` | 0.0927 | 0.0549 | 0.1235 | 0.989 | 0.0185 | 0.0374 | 0.723 |
-| `gru_encdec_f31` | `id` | 0.0866 | 0.0518 | 0.1158 | 0.933 | 0.0176 | 0.0355 | 0.721 |
-| `gru_encdec_f31` | `ood_s` | 0.1114 | 0.0684 | 0.1480 | 1.233 | 0.0234 | 0.0472 | 0.684 |
-| `gru_encdec_f31` | `ood_t` | 0.0921 | 0.0552 | 0.1242 | 0.995 | 0.0188 | 0.0381 | 0.704 |
-| `transformer_f31` | `id` | 0.0842 | 0.0502 | 0.1122 | 0.903 | 0.0167 | 0.0338 | 0.735 |
-| `transformer_f31` | `ood_s` | 0.1106 | 0.0670 | 0.1449 | 1.206 | 0.0225 | 0.0455 | 0.707 |
-| `transformer_f31` | `ood_t` | 0.0914 | 0.0545 | 0.1226 | 0.982 | 0.0183 | 0.0369 | 0.719 |
+| `persistence` | `val` | 0.0951 | 0.0564 | 0.1376 | 1.000 | 0.0282 | 0.0451 | 0.000 |
+| `persistence` | `id` | 0.1176 | 0.0693 | 0.1593 | 1.000 | 0.0346 | 0.0554 | 0.000 |
+| `persistence` | `ood_s` | 0.1506 | 0.0920 | 0.2036 | 1.000 | 0.0460 | 0.0736 | 0.000 |
+| `persistence` | `ood_t` | 0.1221 | 0.0729 | 0.1683 | 1.000 | 0.0365 | 0.0583 | 0.000 |
+| `probabilistic_persistence` | `val` | 0.0948 | 0.0561 | 0.1367 | 0.994 | 0.0205 | 0.0358 | 0.805 |
+| `probabilistic_persistence` | `id` | 0.1180 | 0.0692 | 0.1592 | 0.999 | 0.0256 | 0.0446 | 0.741 |
+| `probabilistic_persistence` | `ood_s` | 0.1512 | 0.0920 | 0.2037 | 1.001 | 0.0345 | 0.0598 | 0.669 |
+| `probabilistic_persistence` | `ood_t` | 0.1225 | 0.0729 | 0.1682 | 1.000 | 0.0270 | 0.0469 | 0.733 |
+| `residual_mlp+cqr` *(3 seed)* | `id` | 0.0864±0.0005 | 0.0526±0.0002 | 0.1209±0.0004 | 0.758±0.003 | 0.0175±0.0001 | 0.0316±0.0001 | 0.781±0.003 |
+| `residual_mlp+cqr` *(3 seed)* | `ood_s` | 0.1130±0.0002 | 0.0695±0.0000 | 0.1539±0.0000 | 0.755±0.000 | 0.0232±0.0000 | 0.0418±0.0000 | 0.757±0.002 |
+| `residual_mlp+cqr` *(3 seed)* | `ood_t` | 0.0944±0.0006 | 0.0569±0.0002 | 0.1314±0.0005 | 0.780±0.003 | 0.0192±0.0001 | 0.0345±0.0001 | 0.757±0.001 |
+| `gru_encdec+cqr` *(3 seed)* | `id` | 0.0877±0.0005 | 0.0529±0.0002 | 0.1215±0.0003 | 0.763±0.002 | 0.0178±0.0001 | 0.0320±0.0001 | 0.769±0.007 |
+| `gru_encdec+cqr` *(3 seed)* | `ood_s` | 0.1133±0.0004 | 0.0697±0.0004 | 0.1544±0.0010 | 0.757±0.005 | 0.0237±0.0001 | 0.0423±0.0002 | 0.734±0.005 |
+| `gru_encdec+cqr` *(3 seed)* | `ood_t` | 0.0945±0.0002 | 0.0575±0.0000 | 0.1328±0.0002 | 0.788±0.000 | 0.0195±0.0000 | 0.0350±0.0000 | 0.749±0.009 |
+| `transformer+cqr` *(3 seed)* | `id` | 0.0877±0.0010 | 0.0523±0.0005 | 0.1201±0.0012 | 0.753±0.007 | 0.0176±0.0002 | 0.0316±0.0003 | 0.778±0.007 |
+| `transformer+cqr` *(3 seed)* | `ood_s` | 0.1149±0.0011 | 0.0702±0.0010 | 0.1553±0.0021 | 0.762±0.010 | 0.0237±0.0002 | 0.0425±0.0004 | 0.741±0.010 |
+| `transformer+cqr` *(3 seed)* | `ood_t` | 0.0957±0.0003 | 0.0576±0.0004 | 0.1330±0.0008 | 0.790±0.005 | 0.0196±0.0000 | 0.0350±0.0001 | 0.751±0.012 |
+| **`ensemble_3seeds+cqr`** *(9 mod.)* | **`val`** | **0.0657** | **0.0388** | **0.0951** | **0.687** | **0.0128** | **0.0231** | **0.803** |
+| **`ensemble_3seeds+cqr`** *(9 mod.)* | **`id`** | **0.0844** | **0.0505** | **0.1160** | **0.728** | **0.0168** | **0.0303** | **0.783** |
+| **`ensemble_3seeds+cqr`** *(9 mod.)* | **`ood_s`** | **0.1099** | **0.0672** | **0.1488** | **0.729** | **0.0225** | **0.0404** | **0.754** |
+| **`ensemble_3seeds+cqr`** *(9 mod.)* | **`ood_t`** | **0.0920** | **0.0553** | **0.1277** | **0.758** | **0.0187** | **0.0335** | **0.759** |
 
-*Nota su MASE > 1 in `ood_s`*: la scala è il MAE della persistenza sul `train` (`0.0555` complessivo); su `ood_s` la persistenza stessa ha `MASE = 1.659`, quindi `MASE ≈ 1.21` corrisponde a una riduzione del **~27% del MAE** rispetto alla persistenza su `ood_s` (e ~25–27% su `id`/`ood_t`, ~35% sulla Pinball Loss rispetto a `probabilistic_persistence`).
+**Dettaglio per indice di `ensemble_3seeds+cqr` (MAE / MASE / CRPS):**
+- **`val`**: NDVI `0.0431 / 0.690 / 0.0255`, GNDVI `0.0330 / 0.663 / 0.0197`, EVI `0.0404 / 0.709 / 0.0240`
+- **`id`**: NDVI `0.0555 / 0.748 / 0.0332`, GNDVI `0.0437 / 0.714 / 0.0264`, EVI `0.0522 / 0.722 / 0.0313`
+- **`ood_s`**: NDVI `0.0710 / 0.745 / 0.0424`, GNDVI `0.0571 / 0.708 / 0.0345`, EVI `0.0734 / 0.735 / 0.0442`
+- **`ood_t`**: NDVI `0.0598 / 0.775 / 0.0360`, GNDVI `0.0484 / 0.744 / 0.0295`, EVI `0.0578 / 0.755 / 0.0349`
 
-### Sintesi delle prime ablation (`runs/eval_summary_ablations/summary.md`, singolo seed `42`)
-
-- **Effetto `wind` (confermato su `val` e spiegato nei dati)**: `residual_mlp_drop_wind` migliora la `val_loss` (`0.06275` vs `0.06328`). Oltre al covariate shift del flag `~mask` su `history` (32/84 aree con `wind == 0.0` nel `train`), la verifica su `DATA/` mostra che in `future` il rumore aggiunto rende `wind == 0.0` lo `0.00%` ma porta `wind < 0.0` al `26.19%` nel `train`, amplificato dalle statistiche del solo vento positivo.
-- **Overfitting della GRU (`gru_encdec_f31`)**: con `hidden_dim: 96` (434k parametri) raggiunge il minimo su `val` già a epoca 15 (`train 0.05683` vs `val 0.06332`) e diverge fino a epoca 25 (`train 0.05219` vs `val 0.06531`).
-- **Differenze `f31` vs `f21`, `no_gating`, `no_residual`**: oscillazioni nell'ordine di `0.5%–2%` su un singolo seed (`f21` mantiene comunque attive le 24 feature interne di trend). La decisione sui default definitivi richiede la stima della deviazione standard tra più seed su `val` (senza *test-set peeking*).
-- **Diagnostica CQR ed Ensemble sui checkpoint esistenti**: stimando CQR solo su `val`, la copertura sale a `0.800` su `val` e migliora di `+2–3` punti sui modelli base (`id ~0.764`, `ood_t ~0.746`, `ood_s ~0.732–0.748`), ma non raggiunge l'80% sui test a causa dello shift tra `val` (`dt3` medio `19.0` gg, MAE persistenza `0.0538`) e i test (`dt3 = 22.7–26.0` gg, MAE persistenza `0.0693–0.0920`). L'ensemble quantile-per-quantile (`MLP + Transformer + GRU`) riduce invece MAE/CRPS di `~3–5%` migliorando anche la copertura su tutti gli split.
-
-### Validazione multi-seed su `val` e promozione dei default (`runs/eval_step2_val/` e `runs/eval_step3_val/`)
-
-- **Rumore multi-seed (`residual_mlp_f31`, 3 seed `42/43/44`)**: `best_val_loss` in `0.06276–0.06328`, `MAE` `0.0367–0.0370`, `Pinball` `0.0122–0.0123`, `CRPS` `0.0245–0.0247`, `Copertura 80%` `0.769–0.773`.
-- **`drop_features: [wind]` (`mask_wind_zeros: false`, 3 seed su MLP)**: miglioramento su tutti e 3 i seed (`best_val_loss` `0.06255–0.06280`, `MAE` `0.0366–0.0368`, `CRPS` `0.0244–0.0245`, `Copertura 80%` `0.779–0.787`) → **promosso a default in `config.yaml` (`F = 30`)**.
-- **`gru_encdec` ridimensionata (`hidden_dim: 64`, `dropout: 0.25`, `seed 42`)**: riduce l'overfitting rispetto a `hidden_dim: 96` (`best_epoch 19/29`, `train 0.06099` vs `val 0.06338`, `Copertura 80%` da `0.762` a `0.772` su `val`) → **promosso a default in `config.yaml`**.
-- **`residual: false + condition_on_last_obs: true` (3 seed su MLP)**: nessun guadagno su `val` (`best_val_loss` `0.06279–0.06303`, `MAE` `0.0367–0.0369`, `Copertura 80%` `0.766–0.782`) → mantenuto `residual: true`.
+**Principali evidenze:**
+- `ensemble_3seeds+cqr` batte la persistenza del **24–27% su MASE** (`0.728–0.758`), migliora Pinball e CRPS del **~31–34%** rispetto a `probabilistic_persistence`, e supera ogni singola architettura su tutti e 4 gli split.
+- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate portando la copertura all'80% esattamente a `~0.80` su `val` e recuperando `+3/+5` punti su `id`, `ood_s` e `ood_t` (`0.754–0.783`, con scarto residuo legato allo shift di orizzonte `dt3` e all'anomalia estiva `ood_t`).
+- I default `F = 30` (`drop_features: [wind]`) e `gru_encdec` (`hidden_dim: 64`, `dropout: 0.25`) erano stati promossi su `val` nelle prove preliminari e saranno ri-verificati formalmente con la suite di ablation dedicata sulle 31 aree.
 
 ---
 
 ## 9. Punti aperti
 
-- [x] **Dimensione e periodo del train**: chiarito che il valore nella traccia (55.338 campioni, 2017–2019) è un refuso; vanno usati tutti i dati presenti nei vari split di `DATA/` (104.699 campioni nel `train`) senza filtri (dichiarando nella relazione l'overlap temporale `train`–`id` fino al `30/05/2020`).
-- [x] **Qualità dello split di validazione per area**: implementato e testato lo split per area bilanciato su volume e classi di Köppen (`src/preprocessing.py`, con `val_split_seed` indipendente dal seed di training).
-- [x] **Script di valutazione, CQR, Ensemble e Grafici** (`src/eval.py`, `src/eval_plots.py` e `python main.py eval`): report completo e grafici per split anche per l'ensemble (`plots/` e `plots_cqr/`), baseline `probabilistic_persistence`, salvataggio predizioni con `forecast_date`, CQR su `val` ed ensemble dei quantili.
-- [x] **Definizione di MASE** fissata sul MAE della persistenza sull'intero `train` (`runs/mase_scale_train.json`: NDVI `0.0610`, GNDVI `0.0498`, EVI `0.0557`).
-- [x] **Versioni di Python e delle librerie**: verificate coerenti tra `requirements.txt` e `.venv` (Python `3.14.0`, `torch==2.15.0`, `numpy==2.5.5`, `pandas==3.1.1`, `scipy==1.18.1`, `scikit-learn==1.9.1`, `matplotlib==3.11.2`, `seaborn==0.13.2`, `tqdm==4.70.1`, `pyyaml==6.0.3`).
-- [x] **Misura del rumore multi-seed su `val`** (3 seed su `residual_mlp_f31`) e **validazione su `val` dei singoli interventi**: promossi in `config.yaml` `drop_features: [wind]` (`mask_wind_zeros: false`, `F = 30`) e `gru_encdec` (`hidden_dim: 64`, `dropout: 0.25`); scartato il passaggio a `residual: false + condition_on_last_obs: true`.
-- [ ] **Training finale sui nuovi default `F = 30`**: addestrare `gru_encdec` (`h64/d25`) e completare `transformer` (`residual_mlp` già completato su 3 seed).
-- [ ] **Ablation mancanti** (su `residual_mlp`, `F = 30`): `use_future_meteo: false`, zero pendenze (`use_trend_features: false` + `domain_features: []`), `add_delta_t: false` e `coupling_weight: 0.1`.
-- [ ] **Valutazione finale unificata** (modelli finali `F = 30` + baseline + CQR + ensemble + grafici), **error analysis** per regime, orizzonte e indice, e preparazione delle **slide `.pptx`** (12 minuti).
+- [x] **Allineamento protocollo docenti (31 aree `crop >= 60%`, 80/20 val)**: implementato via `configs/train_crop60_tiles.txt` e `data.val_fraction: 0.20` in `config.yaml`, lasciando invariati `id`, `ood_s`, `ood_t` e futuri test split.
+- [x] **Metriche ufficiali (`src/metrics.py`)**: integrato lo script fornito dai docenti (MASE sullo stesso split per NDVI/GNDVI/EVI con persistenza = 1.000, Pinball media sui 3 quantili, CRPS trapezoidale su `[0.1, 0.5, 0.9]`).
+- [x] **EDA e Domain EDA aggiornate sul train filtrato**: `python -m src.eda` e `python -m src.domain_eda` rieseguiti sulle 31 aree (`55.298` finestre).
+- [x] **Training multi-seed (`42/43/44`) e valutazione finale**: completati `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec`, `transformer`, CQR su `val` ed `ensemble_3seeds` (9 modelli neurali).
+- [x] **Versioni di Python e delle librerie**: `requirements.txt` e suite di **145 unit test** verdi (`python -m unittest discover tests`).
+- [ ] **Suite di ablation sulle 31 aree** (su `residual_mlp`, più verifiche mirate opzionali): `use_future_meteo: false`, senza feature di dominio/pendenze, `add_delta_t: false`, `drop_features: []` (`wind` mantenuto), `residual: false`, `coupling_weight: 0.1`.
+- [ ] **Error analysis finale** (per regime, orizzonte reale `target_delta_t`, indice e stagione) e preparazione delle **slide `.pptx`** (12 minuti).

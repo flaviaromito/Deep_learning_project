@@ -154,14 +154,18 @@ loss = pinball[valid.expand_as(pinball)].mean()
 1. Se `cfg["preprocessing"]["normalize_targets"]` è `true`, si applica l'inversa dello scaler del train a `preds`:
    $$\hat{x} = \sinh(\hat{y}) \cdot \sqrt{\sigma^2_{\text{target}} + \varepsilon} + \mu_{\text{target}}$$
    ottenendo `preds_raw` di shape `(B, 3, 3, 3)` sulla scala originale.
-2. Tutte le metriche richieste dalla traccia (**RMSE, MAE, WMAPE, MASE** su `q0.5 = preds_raw[..., 1]`; **CRPS, Pinball Loss, Coverage 80%** su `[preds_raw[..., 0], preds_raw[..., 2]]`) si calcolano confrontando `preds_raw` con `batch["target_raw"]` (rispettando `~batch["target_mask"]`).
+2. Tutte le metriche ufficiali (implementate in [`src/metrics.py`](../src/metrics.py) tramite `last_observation` e `metrics`, e orchestrate da [`src/eval.py`](../src/eval.py)) confrontano `preds_raw` con `batch["target_raw"]` impostando `np.nan` dove `batch["target_mask"] == True` ed escludendo item con `|target| > 1.0`:
+   - **MSE, RMSE, MAE, WMAPE, MASE** sulla mediana (`q0.5 = preds_raw[..., 1]`): la **MASE** è calcolata separatamente per NDVI, GNDVI ed EVI sullo **stesso split valutato** usando `last_obs_raw` come baseline di persistenza (`MASE = 1.0` per la persistenza per costruzione).
+   - **Pinball Loss** (media sui 3 quantili `[0.1, 0.5, 0.9]`), **CRPS** (`2 * trapezoid` sui livelli `[0.1, 0.5, 0.9]`), **coverage**, **interval_width** e **crossing_rate**.
 
 ---
 
-## 5. Effetto dei Parametri `preprocessing` in `config.yaml`
+## 5. Effetto dei Parametri `data` e `preprocessing` in `config.yaml`
 
 | Parametro `config.yaml` | Default | Comportamento nel `batch` |
 |---|---|---|
+| `data.train_areas_file` | `configs/train_crop60_tiles.txt` | Filtra il **solo split `train`/`val`** alle 31 aree con terreno coltivabile $\ge 60\%$ (`55.298` finestre); `id`, `ood_s`, `ood_t` e futuri test split non vengono mai filtrati. |
+| `data.val_fraction` | `0.20` | Frazione del `train` filtrato usata come validazione interna (`20%` per area bilanciata per clima). |
 | `normalize_features` | `true` | Applica `standardization_arcsinh` (scaler del train) a `history` e `future` prima del fill `0.0`. |
 | `normalize_targets` | `true` | Applica `standardization_arcsinh` (statistiche `target_mean`/`target_var` del train) a `target` e `last_obs`. `target_raw` resta sempre grezzo. |
 | `nan_fill_value` | `0.0` | Valore scritto nelle posizioni con `mask == True` dopo la normalizzazione. |

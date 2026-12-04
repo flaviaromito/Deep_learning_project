@@ -62,6 +62,7 @@ if __package__ is None:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import load_config
+from src.preprocessing import resolve_train_areas
 
 # Indici colonne canoniche in history / future (21 feature)
 COL_WIND = 0
@@ -131,9 +132,14 @@ def safe_nanmax(arr: np.ndarray) -> float:
     return float(valid.max()) if valid.size > 0 else np.nan
 
 
-def extract_domain_table(split_name: str, split_dir: Path) -> pd.DataFrame:
+def extract_domain_table(
+    split_name: str,
+    split_dir: Path,
+    *,
+    allowed_areas: set[str] | None = None,
+) -> pd.DataFrame:
     """Estrae una tabella compatta per campione con indicatori biofisici e agrometeo."""
-    npz_files = sorted(split_dir.glob("*.npz"))
+    npz_files = [p for p in sorted(split_dir.glob("*.npz")) if allowed_areas is None or p.stem in allowed_areas]
     records: list[dict[str, Any]] = []
 
     for npz_path in npz_files:
@@ -703,16 +709,25 @@ def make_domain_plots(df: pd.DataFrame, summary: dict[str, Any], out_dir: Path) 
     fig, axes = plt.subplots(1, 3, figsize=(18.5, 5.3))
 
     clim_palette = {
-        "Csa": ("#ef6c00", "Csa — Mediterraneo caldo (36.9k)"),
-        "BSk": ("#d84315", "BSk — Semi-arido freddo (23.0k)"),
-        "Cfb": ("#2e7d32", "Cfb — Temperato oceanico (17.7k)"),
-        "Dfb": ("#1565c0", "Dfb — Continentale umido (18.4k)"),
-        "Dfc": ("#6a1b9a", "Dfc — Boreale / Subartico (1.9k)"),
+        "Csa": ("#ef6c00", "Csa — Mediterraneo caldo"),
+        "BSk": ("#d84315", "BSk — Semi-arido freddo"),
+        "Cfb": ("#2e7d32", "Cfb — Temperato oceanico"),
+        "Dfb": ("#1565c0", "Dfb — Continentale umido"),
+        "Dfc": ("#6a1b9a", "Dfc — Boreale / Subartico"),
     }
-    for clim, (col, lbl) in clim_palette.items():
+    for clim, (col, base_lbl) in clim_palette.items():
         sub = tr[tr["climate"] == clim]
+        if len(sub) == 0:
+            continue
         m_curve = sub.groupby("month")["gndvi_t0"].mean()
-        axes[0].plot(m_curve.index, m_curve.values, marker="o", lw=2.3, color=col, label=lbl)
+        axes[0].plot(
+            m_curve.index,
+            m_curve.values,
+            marker="o",
+            lw=2.3,
+            color=col,
+            label=f"{base_lbl} ({len(sub) / 1000.0:.1f}k)",
+        )
     axes[0].axvspan(5.5, 8.5, color="#fff8e1", alpha=0.7)
     axes[0].set_xticks(range(1, 13))
     axes[0].set_title("A. Ciclo stagionale Clorofilla (GNDVI) per Clima — Train")
@@ -1018,11 +1033,14 @@ def main() -> None:
     cfg = load_config()
     data_root = PROJECT_ROOT / cfg["data"]["root"]
     splits_map = cfg["data"]["splits"]
+    train_allowed = resolve_train_areas(cfg, project_root=PROJECT_ROOT)
+    train_allowed_set = set(train_allowed) if train_allowed is not None else None
 
     dfs: list[pd.DataFrame] = []
     for split_key, folder_name in splits_map.items():
         print(f"[Domain EDA] Estrazione indicatori biofisici da '{split_key}' ({folder_name})...", flush=True)
-        dfs.append(extract_domain_table(split_key, data_root / folder_name))
+        allowed = train_allowed_set if split_key == "train" else None
+        dfs.append(extract_domain_table(split_key, data_root / folder_name, allowed_areas=allowed))
 
     full_df = pd.concat(dfs, ignore_index=True)
     print(f"[Domain EDA] Totale finestre analizzate: {len(full_df):,}", flush=True)
