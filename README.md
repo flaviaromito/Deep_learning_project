@@ -255,7 +255,7 @@ python -m unittest discover tests
     ├── test_dataset.py         # test su Dataset, collate_fn e DataLoader reali          [fatto]
     ├── test_losses_and_common.py  # test su loss e componenti comuni dei modelli         [fatto]
     ├── test_metrics.py         # test sulle metriche di valutazione                      [fatto]
-    ├── test_eval.py            # test su eval, CQR, ensemble e salvataggio predizioni    [fatto]
+    ├── test_eval.py            # test su eval, --split-dir, CQR, ensemble e export .npz  [fatto]
     ├── test_models.py          # test su baseline, GRU, Transformer e build_model        [fatto]
     └── test_train.py           # test su training loop, checkpoint e comando train       [fatto]
 ```
@@ -376,12 +376,12 @@ Le baseline sono in [`src/models/baselines.py`](src/models/baselines.py) e si sc
 
 - **Persistenza deterministica** (`persistence`): prevede per tutti e 3 gli step l'ultima osservazione clear-sky (`last_obs`), con i tre quantili coincidenti. Non ha parametri ed è il riferimento minimo per le metriche puntuali (copertura 80% = 0%).
 - **Persistenza probabilistica** (`probabilistic_persistence`): 0 parametri addestrabili via gradiente; stima sul solo `train_loader` i quantili empirici `(0.1, 0.5, 0.9)` dei residui `target - last_obs` nello spazio del target e li somma a `last_obs` in inferenza (`offsets` salvati come buffer nel checkpoint `best.pt`). È il riferimento onesto per le metriche di incertezza (Pinball, CRPS e copertura 80%).
-- **MLP residuo** (`residual_mlp`): per ciascuno dei 3 step costruisce un vettore di dimensione fissa con la media della history e il giorno $t_0$, la media del futuro **solo fino al giorno del target** (riassunto causale: lo step 1 non vede il meteo successivo) e il giorno del target, i trend storici clear-sky (`use_trend_features`), più la codifica dell'orizzonte `target_delta_t`. Il vettore passa in un MLP (`Linear → LayerNorm → GELU → Dropout`, 2 strati da 128 neuroni) e nella testa dei quantili con previsione residua. Le medie perdono l'ordine dei giorni: è il limite che i modelli sequenziali dovranno superare.
+- **MLP residuo** (`residual_mlp`, 54.692 parametri con `F = 30`): per ciascuno dei 3 step costruisce un vettore di dimensione fissa con la media della history e il giorno $t_0$, la media del futuro **solo fino al giorno del target** (riassunto causale: lo step 1 non vede il meteo successivo) e il giorno del target, i trend storici clear-sky (`use_trend_features`), più la codifica dell'orizzonte `target_delta_t`. Il vettore passa in un MLP (`Linear → LayerNorm → GELU → Dropout`, 2 strati da 128 neuroni) e nella testa dei quantili con previsione residua. Le medie perdono l'ordine dei giorni: è il limite che i modelli sequenziali dovranno superare.
 
 ### Modelli principali
 
-- **Modello A — Encoder–Decoder GRU** (`gru_encdec` in [`src/models/rnn.py`](src/models/rnn.py)): legge passato e futuro giorno per giorno (`BiGRU` su `history`, `GRU` causale su `future`) gestendo lunghezze variabili con `pack_padded_sequence`, e prevede i 3 quantili nei giorni `future_target_positions` (default aggiornati in `config.yaml`: `hidden_dim: 64`, `dropout: 0.25` per contenere l'overfitting osservato con `hidden_dim: 96`).
-- **Modello B — Transformer con Cross-Attention** (`transformer` in [`src/models/transformer.py`](src/models/transformer.py)): Encoder Transformer su `history` e Decoder causale su `future` con cross-attention verso la storia passata, ingresso con gating stile TFT (`GLU`, disattivabile con `use_gating: false` per ablation) e `key_padding_mask` nativa sui giorni di padding.
+- **Modello A — Encoder–Decoder GRU** (`gru_encdec` in [`src/models/rnn.py`](src/models/rnn.py), 200.089 parametri con `F = 30`): legge passato e futuro giorno per giorno (`BiGRU` su `history`, `GRU` causale su `future`) gestendo lunghezze variabili con `pack_padded_sequence`, e prevede i 3 quantili nei giorni `future_target_positions` (default aggiornati in `config.yaml`: `hidden_dim: 64`, `dropout: 0.25` per contenere l'overfitting osservato con `hidden_dim: 96`).
+- **Modello B — Transformer con Cross-Attention** (`transformer` in [`src/models/transformer.py`](src/models/transformer.py), 235.097 parametri con `F = 30`): Encoder Transformer su `history` e Decoder causale su `future` con cross-attention verso la storia passata, ingresso con gating stile TFT (`GLU`, disattivabile con `use_gating: false` per ablation) e `key_padding_mask` nativa sui giorni di padding.
 
 ### Training loop
 
@@ -389,6 +389,7 @@ Il ciclo di addestramento è in [`src/train.py`](src/train.py) e si lancia da [`
 
 ```bash
 python main.py train                                         # addestra il modello di config.yaml sui dati veri
+python main.py train --config configs/ablations_crop60/abl_mlp_no_future_meteo.yaml  # esegue un'ablation da file YAML dedicato
 python main.py train --model gru_encdec --name gru_encdec    # sceglie il modello e il nome da terminale
 python main.py train --seed 43 --name residual_mlp_s43       # override del seed (partizione val fissa su val_split_seed)
 python main.py train --dummy                                 # prova la pipeline con batch sintetici (senza DATA/)
@@ -440,6 +441,51 @@ Opzioni principali di `main.py eval`:
 - `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t` e `forecast_date` (pronti per analisi errori ed ensemble).
 - `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (statistica d'ordine esatta $\lceil (n+1)(1-\alpha) \rceil$ con `method="inverted_cdf"`, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
 - `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$); salvo `--no-plots`, genera automaticamente anche i grafici diagnostici in `<summary_dir>/<ensemble_name>/plots/` (e `plots_cqr/` con `--calibrate-cqr`).
+- `--splits` / `--device` / `--batch-size` / `--summary-dir` / `--no-mase` / `--no-plots`: personalizzano gli split valutati (default `id ood_s ood_t`), il device di inferenza (`auto`), il batch size, la cartella dei riepiloghi (`runs/eval_summary`) e l'eventuale esclusione di MASE o grafici diagnostici.
+
+### Riproduzione completa (end-to-end)
+
+Poiché `runs/` non è versionata in Git, i comandi seguenti permettono di ri-addestrare da zero le 2 baseline e i 9 modelli neurali (3 famiglie × 3 seed con `config.yaml`) e riprodurre integralmente la tabella dei risultati della Sezione 8 e l'ensemble finale `ensemble_3seeds+cqr` *(se i checkpoint `best.pt` sono già presenti in `runs/`, è possibile eseguire direttamente il passo 3 o 4)*:
+
+```bash
+# 1. Baseline (0 parametri addestrabili via gradiente)
+python main.py train --model persistence --name persistence
+python main.py train --model probabilistic_persistence --name probabilistic_persistence
+
+# 2. Modelli neurali multi-seed (3 famiglie x 3 seed, validazione fissa su val_split_seed=42)
+python main.py train --model residual_mlp --seed 42 --name residual_mlp_seed42
+python main.py train --model residual_mlp --seed 43 --name residual_mlp_seed43
+python main.py train --model residual_mlp --seed 44 --name residual_mlp_seed44
+
+python main.py train --model gru_encdec --seed 42 --name gru_encdec_seed42
+python main.py train --model gru_encdec --seed 43 --name gru_encdec_seed43
+python main.py train --model gru_encdec --seed 44 --name gru_encdec_seed44
+
+python main.py train --model transformer --seed 42 --name transformer_seed42
+python main.py train --model transformer --seed 43 --name transformer_seed43
+python main.py train --model transformer --seed 44 --name transformer_seed44
+
+# 3. Valutazione completa, calibrazione CQR (solo su val) ed ensemble a 9 modelli
+python main.py eval \
+  runs/persistence/best.pt runs/probabilistic_persistence/best.pt \
+  runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
+  runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
+  runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
+  --splits val id ood_s ood_t --calibrate-cqr --save-preds \
+  --ensemble-members \
+    runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
+    runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
+    runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
+  --ensemble-name ensemble_3seeds
+
+# 4. Valutazione del modello finale (ensemble_3seeds+cqr) sullo split nascosto
+python main.py eval \
+  runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
+  runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
+  runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
+  --splits test --split-dir test=DATA/test_hidden --calibrate-cqr --ensemble \
+  --ensemble-name ensemble_3seeds --summary-dir runs/eval_summary_test
+```
 
 ---
 
@@ -481,12 +527,15 @@ Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([
 | `probabilistic_persistence` | `id` | 0.1180 | 0.0692 | 0.1592 | 0.999 | 0.0256 | 0.0446 | 0.741 |
 | `probabilistic_persistence` | `ood_s` | 0.1512 | 0.0920 | 0.2037 | 1.001 | 0.0345 | 0.0598 | 0.669 |
 | `probabilistic_persistence` | `ood_t` | 0.1225 | 0.0729 | 0.1682 | 1.000 | 0.0270 | 0.0469 | 0.733 |
+| `residual_mlp+cqr` *(3 seed)* | `val` | 0.0673±0.0003 | 0.0403±0.0002 | 0.0986±0.0006 | 0.712±0.004 | 0.0133±0.0001 | 0.0240±0.0001 | 0.800±0.000 |
 | `residual_mlp+cqr` *(3 seed)* | `id` | 0.0864±0.0005 | 0.0526±0.0002 | 0.1209±0.0004 | 0.758±0.003 | 0.0175±0.0001 | 0.0316±0.0001 | 0.781±0.003 |
 | `residual_mlp+cqr` *(3 seed)* | `ood_s` | 0.1130±0.0002 | 0.0695±0.0000 | 0.1539±0.0000 | 0.755±0.000 | 0.0232±0.0000 | 0.0418±0.0000 | 0.757±0.002 |
 | `residual_mlp+cqr` *(3 seed)* | `ood_t` | 0.0944±0.0006 | 0.0569±0.0002 | 0.1314±0.0005 | 0.780±0.003 | 0.0192±0.0001 | 0.0345±0.0001 | 0.757±0.001 |
+| `gru_encdec+cqr` *(3 seed)* | `val` | 0.0682±0.0003 | 0.0406±0.0002 | 0.0995±0.0006 | 0.719±0.004 | 0.0134±0.0001 | 0.0242±0.0001 | 0.803±0.003 |
 | `gru_encdec+cqr` *(3 seed)* | `id` | 0.0877±0.0005 | 0.0529±0.0002 | 0.1215±0.0003 | 0.763±0.002 | 0.0178±0.0001 | 0.0320±0.0001 | 0.769±0.007 |
 | `gru_encdec+cqr` *(3 seed)* | `ood_s` | 0.1133±0.0004 | 0.0697±0.0004 | 0.1544±0.0010 | 0.757±0.005 | 0.0237±0.0001 | 0.0423±0.0002 | 0.734±0.005 |
 | `gru_encdec+cqr` *(3 seed)* | `ood_t` | 0.0945±0.0002 | 0.0575±0.0000 | 0.1328±0.0002 | 0.788±0.000 | 0.0195±0.0000 | 0.0350±0.0000 | 0.749±0.009 |
+| `transformer+cqr` *(3 seed)* | `val` | 0.0672±0.0002 | 0.0398±0.0004 | 0.0974±0.0010 | 0.703±0.007 | 0.0131±0.0001 | 0.0237±0.0002 | 0.802±0.002 |
 | `transformer+cqr` *(3 seed)* | `id` | 0.0877±0.0010 | 0.0523±0.0005 | 0.1201±0.0012 | 0.753±0.007 | 0.0176±0.0002 | 0.0316±0.0003 | 0.778±0.007 |
 | `transformer+cqr` *(3 seed)* | `ood_s` | 0.1149±0.0011 | 0.0702±0.0010 | 0.1553±0.0021 | 0.762±0.010 | 0.0237±0.0002 | 0.0425±0.0004 | 0.741±0.010 |
 | `transformer+cqr` *(3 seed)* | `ood_t` | 0.0957±0.0003 | 0.0576±0.0004 | 0.1330±0.0008 | 0.790±0.005 | 0.0196±0.0000 | 0.0350±0.0001 | 0.751±0.012 |
@@ -503,7 +552,7 @@ Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([
 
 **Principali evidenze:**
 - `ensemble_3seeds+cqr` batte la persistenza del **24–27% su MASE** (`0.728–0.758`), migliora Pinball e CRPS del **~31–34%** rispetto a `probabilistic_persistence`, e supera ogni singola architettura su tutti e 4 gli split.
-- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate portando la copertura all'80% esattamente a `~0.80` su `val` e recuperando `+3/+5` punti su `id`, `ood_s` e `ood_t` (`0.754–0.783`, con scarto residuo legato allo shift di orizzonte `dt3` e all'anomalia estiva `ood_t`).
+- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate portando la copertura all'80% esattamente a `~0.80` su `val` e recuperando `+2.0/+2.3` punti percentuali sull'ensemble (e `+1.3/+5.2` punti sui singoli modelli) su `id`, `ood_s` e `ood_t` (`0.754–0.783`, con scarto residuo legato allo shift di orizzonte `dt3` e all'anomalia estiva `ood_t`).
 - Le scelte `F = 30` (`drop_features: [wind]`), `coupling_weight: 0.0`, il contributo del meteo futuro, delle feature biofisiche/trend e del gating GLU sono state verificate formalmente sulle 31 aree nella suite ablativa dedicata.
 
 ### Studio ablativo
@@ -515,6 +564,7 @@ Tutte le tabelle complete e l'analisi dettagliata sono raccolte in [`docs/ablati
 - **Codifica temporale continua (`add_delta_t: false`)**: terzo contributo più netto (`id` `0.754 → 0.773`, `ood_s` `0.755 → 0.766`, `ood_t` `0.776 → 0.800`, `-1.9/-3.1` pp Cov80 su tutti e 4 gli split).
 - **Esclusione del vento e coupling**: mantenere `wind` (`id` `0.766` vs `0.754`) o attivare `coupling_weight: 0.1` (`val` `0.732` vs `0.713`, `id` `0.772` vs `0.754`) peggiora sistematicamente rispetto ai default `config.yaml`.
 - **Residualità e gating GLU**: rimuovere la predizione residuale peggiora `ood_t` (`0.776 → 0.790`) e riduce la copertura 80% (`-1.2/-2.5` pp); sul `transformer` togliere il gating GLU rallenta la convergenza (`17` vs `11` epoche) e riduce la copertura 80% pre-CQR di `4–5` pp su tutti gli split.
+- **Scomposizione dell'ensemble (multi-seed vs multi-architettura)**: a parità di 3 modelli, la diversità architetturale (`ens_multiarch_seed42+cqr`: `MASE` `0.733 / 0.735 / 0.763` su `id / ood_s / ood_t`) supera tutti gli ensemble mono-architettura a 3 seed (`0.734–0.747 / 0.742–0.745 / 0.770–0.772`); combinare i due effetti in `ensemble_3seeds+cqr` (9 modelli) ottiene il miglior risultato assoluto su tutti e 4 gli split (`0.687 / 0.728 / 0.729 / 0.758`).
 
 ---
 
