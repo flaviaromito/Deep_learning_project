@@ -438,10 +438,20 @@ python main.py eval runs/residual_mlp_seed*/best.pt runs/gru_encdec_seed*/best.p
 
 Opzioni principali di `main.py eval`:
 - `--split-dir NOME=PERCORSO` *(ripetibile)*: associa uno split esterno (es. il test set nascosto) a una cartella di file `.npz`/`.json`, consentendo di valutare checkpoint già salvati senza riaddestrare né modificare `config.yaml` (in alternativa `eval` eredita automaticamente eventuali nuovi split aggiunti a `data.splits` in `config.yaml`).
-- `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t` e `forecast_date` (pronti per analisi errori ed ensemble).
+- `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t`, `target_days` e `forecast_date`. `target_days` contiene i giorni effettivi da $t_0$ anche se la configurazione azzera `target_delta_t` come input del modello.
 - `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (statistica d'ordine esatta $\lceil (n+1)(1-\alpha) \rceil$ con `method="inverted_cdf"`, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
 - `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$); salvo `--no-plots`, genera automaticamente anche i grafici diagnostici in `<summary_dir>/<ensemble_name>/plots/` (e `plots_cqr/` con `--calibrate-cqr`).
 - `--splits` / `--device` / `--batch-size` / `--summary-dir` / `--no-mase` / `--no-plots`: personalizzano gli split valutati (default `id ood_s ood_t`), il device di inferenza (`auto`), il batch size, la cartella dei riepiloghi (`runs/eval_summary`) e l'eventuale esclusione di MASE o grafici diagnostici.
+
+### Analisi degli errori
+
+Dopo la valutazione con `--calibrate-cqr --save-preds`, esegui il comando sulla cartella che contiene i file `predictions_cqr_<split>.npz`.
+
+```bash
+python -m src.error_analysis runs/eval_summary/ensemble_3seeds
+```
+
+Usa `--raw` per i file `predictions_<split>.npz`. Il CSV riporta metriche e conteggi per indice, passo, giorni effettivi, regime di NDVI iniziale e stagione della data $t_0$, anche per singolo anno. Evidenzia inoltre i casi in cui il NDVI osservato cala di oltre 0,20 rispetto al valore iniziale. I grafici mostrano il MAE e la copertura per fasce di giorni, il MAE per regime NDVI iniziale e la frequenza delle osservazioni sotto q10 nei cali. Il bias positivo indica sovrastima. La MASE confronta il modello e la persistenza sui medesimi target validi per entrambi. Le soglie dei regimi iniziali riprendono la [Domain EDA](docs/domain_eda.md).
 
 ### Riproduzione completa (end-to-end)
 
@@ -552,7 +562,7 @@ Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([
 
 **Principali evidenze:**
 - `ensemble_3seeds+cqr` batte la persistenza del **24–27% su MASE** (`0.728–0.758`), migliora Pinball e CRPS del **~31–34%** rispetto a `probabilistic_persistence`, e supera ogni singola architettura su tutti e 4 gli split.
-- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate portando la copertura all'80% esattamente a `~0.80` su `val` e recuperando `+2.0/+2.3` punti percentuali sull'ensemble (e `+1.3/+5.2` punti sui singoli modelli) su `id`, `ood_s` e `ood_t` (`0.754–0.783`, con scarto residuo legato allo shift di orizzonte `dt3` e all'anomalia estiva `ood_t`).
+- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate. La copertura dell'ensemble raggiunge l'80,3% su `val` e aumenta di 2,0–2,3 punti percentuali su `id`, `ood_s` e `ood_t`. La copertura resta sotto il livello nominale negli orizzonti lunghi e nei cali marcati del NDVI. L'analisi per stagione e indice è in [docs/error_analysis.md](docs/error_analysis.md).
 - Le scelte `F = 30` (`drop_features: [wind]`), `coupling_weight: 0.0`, il contributo del meteo futuro, delle feature biofisiche/trend e del gating GLU sono state verificate formalmente sulle 31 aree nella suite ablativa dedicata.
 
 ### Studio ablativo
@@ -576,4 +586,5 @@ Tutte le tabelle complete e l'analisi dettagliata sono raccolte in [`docs/ablati
 - [x] **Training multi-seed (`42/43/44`) e valutazione finale**: completati `persistence`, `probabilistic_persistence`, `residual_mlp`, `gru_encdec`, `transformer`, CQR su `val` ed `ensemble_3seeds` (9 modelli neurali).
 - [x] **Versioni di Python e delle librerie**: `requirements.txt` e suite di **149 unit test** verdi (`python -m unittest discover tests`), incluso supporto `--split-dir` per il test set nascosto.
 - [x] **Suite di ablation sulle 31 aree**: completate le 6 varianti su `residual_mlp` + gating GLU su `transformer` + analisi CQR/ensemble in [`docs/ablations.md`](docs/ablations.md) (`configs/ablations_crop60/`).
-- [ ] **Error analysis finale** (per regime, orizzonte reale `target_delta_t`, indice e stagione) e preparazione delle **slide `.pptx`** (12 minuti).
+- [x] **Error analysis finale** per regime, giorni effettivi, indice e stagione. [Risultati e riproduzione](docs/error_analysis.md).
+- [ ] Preparazione delle **slide `.pptx`** (12 minuti).
