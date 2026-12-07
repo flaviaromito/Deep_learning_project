@@ -221,6 +221,7 @@ def save_predictions_npz(
     if pred_set.target_delta_t is not None:
         payload["target_delta_t"] = np.asarray(pred_set.target_delta_t, dtype=np.float32)
     if pred_set.metadata is not None and pred_set.metadata.dates:
+        payload["target_days"] = np.asarray(pred_set.metadata.target_days, dtype=np.int64)
         payload["forecast_date"] = np.asarray(
             ["" if d is None else str(d) for d in pred_set.metadata.dates], dtype=str
         )

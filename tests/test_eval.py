@@ -361,6 +361,7 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             np.testing.assert_array_equal(loaded["areas"], np.array(["A1"] * 6))
             np.testing.assert_array_equal(loaded["sample_idx"], np.arange(6, dtype=np.int64))
             np.testing.assert_allclose(loaded["last_obs_raw"], ps.last_obs.astype(np.float32))
+            np.testing.assert_array_equal(loaded["target_days"], np.tile([5, 10, 15], (6, 1)))
             np.testing.assert_array_equal(
                 loaded["forecast_date"],
                 np.array(["2021-05-01", "2021-06-15", "", "2022-07-10", "2022-08-01", "2022-09-01"]),
