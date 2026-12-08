@@ -98,7 +98,7 @@ L'obiettivo è misurare il contributo marginale di ciascuna scelta progettuale �
 
 ### 2.3 Scarti rispetto a `residual_mlp_seed42` ($\Delta > 0$ su MASE/CRPS = peggioramento rispetto al riferimento)
 
-> **Nota metodologica sulla varianza tra seed:** su **`val`** (unico split lecito per la scelta della configurazione), `residual_mlp_seed42` (`MASE 0.704`, `CRPS 0.0237`) **batte tutte e 12 le varianti ablative**. Sui test OOD (`ood_s` / `ood_t`), invece, `residual_mlp_seed42` (`0.776` / `0.806`, best epoch `31`) è il seed con errore OOD più alto dei tre (`media 3 seed`: `0.761 ± 0.011` su `ood_s`, `0.791 ± 0.011` su `ood_t`; `seed 44` fa `0.751` / `0.781`). Come documentato in [`bootstrap_ci.md`](bootstrap_ci.md), scarti negativi fino a `−0.021 / −0.026` su `ood_s` e `ood_t` a singolo seed rientrano quindi nella sola variabilità del seed di `residual_mlp_seed42`.
+> **Nota metodologica sulla varianza tra seed:** su **`val`** (unico split lecito per la scelta della configurazione), `residual_mlp_seed42` (`MASE 0.704`, `CRPS 0.0237`, a fronte di una media 3-seed di `0.714 ± 0.007`) mostra peggioramenti netti oltre la varianza di seed quando si rimuovono `future_meteo`, `trends`, `delta_t`, `residual`, oppure quando si reintroduce `wind`, `coupling_01` o `area_weight_10`, mentre le differenze con `no_weather_qc`, `weather_qc_clip`, `no_area_weight` e `no_domain` (`+0.001 / +0.008`) restano nell'ordine della variabilità di singolo seed. Sui test OOD (`ood_s` / `ood_t`), invece, `residual_mlp_seed42` (`0.776` / `0.806`, best epoch `31`) è il seed con errore OOD più alto dei tre (`media 3 seed`: `0.761 ± 0.011` su `ood_s`, `0.791 ± 0.011` su `ood_t`; `seed 44` fa `0.751` / `0.781`). Come documentato in [`bootstrap_ci.md`](bootstrap_ci.md), scarti negativi fino a `−0.021 / −0.026` su `ood_s` e `ood_t` a singolo seed rientrano quindi nella sola variabilità del seed di `residual_mlp_seed42`.
 
 | Variante | $\Delta$ MASE (`val` / `id` / `ood_s` / `ood_t`) | $\Delta$ CRPS (`+cqr`, `val` / `id` / `ood_s` / `ood_t`) | Interpretazione (`val` / `id` e confronto OOD) |
 |---|---|---|---|
@@ -111,7 +111,7 @@ L'obiettivo è misurare il contributo marginale di ciascuna scelta progettuale �
 | `abl_mlp_with_wind` | `+0.022` / `+0.010` / `-0.011` / `-0.019` | `+0.0007` / `+0.0003` / `-0.0006` / `-0.0009` | Peggiora nettamente `val` (`+0.022` MASE) e `id` (`+0.010`, oltre IC 95%): conferma `drop_features: [wind]`. |
 | `abl_mlp_no_residual` | `+0.017` / `+0.006` / `-0.020` / `-0.014` | `+0.0005` / `+0.0001` / `-0.0011` / `-0.0007` | Con `condition_on_last_obs: true` la rete compensa parzialmente, ma senza residualità esplicita peggiora su `val` (`+0.017` MASE) e `id` (`+0.006`). |
 | `abl_mlp_no_domain` | `+0.008` / `-0.001` / `-0.025` / `-0.019` | `+0.0002` / `0.0000` / `-0.0013` / `-0.0008` | Trade-off netto (vedi Sez. 2.5): leggermente peggiore su `val` (confermato su 3 seed), migliore su `ood_s`. |
-| `abl_mlp_no_area_weight` | `+0.006` / `0.000` / `-0.010` / `-0.014` | `+0.0002` / `0.0000` / `-0.0005` / `-0.0006` | `val` peggiora sia `overall` sia `macro_by_area` (Sez. 2.4). |
+| `abl_mlp_no_area_weight` | `+0.006` / `0.000` / `-0.010` / `-0.014` | `+0.0002` / `0.0000` / `-0.0005` / `-0.0006` | Effetto sostanzialmente neutro rispetto a $\gamma = 0.5$ entro la varianza di singolo seed (Sez. 2.4). |
 | `abl_mlp_no_weather_qc` | `+0.001` / `+0.001` / `-0.026` / `+0.001` | `0.0000` / `0.0000` / `-0.0015` / `0.0000` | Effetto neutro su `val`/`id`/`ood_t` (`0.007%` di step alterati, dettaglio in [`weather_qc.md`](weather_qc.md)); scarto `ood_s` entro lo spread tra seed. |
 | `abl_mlp_weather_qc_clip` | `+0.001` / `-0.006` / `-0.018` / `-0.014` | `+0.0001` / `-0.0002` / `-0.0010` / `-0.0006` | Neutro su `val` (`+0.001`); il clipping sulla pioggia rumorosa introduce bias positivo (vedi [`weather_qc.md`](weather_qc.md)). |
 
@@ -134,7 +134,7 @@ Nel `train` filtrato (20 aree, `44.381` finestre), 3 aree (`29SND`, `31TBF`, `29
 | `residual_mlp_seed42` ($\gamma = 0.5$, *default*) | `[0.56, 3.19]` (`5.7x`) | `ood_t` | `0.0588` / `0.806` / `0.0357` / `0.737` | `0.0643` / `0.814` / `0.0391` / `0.728` |
 | `abl_mlp_area_weight_10` ($\gamma = 1.0$) | `[0.23, 7.60]` (`32.4x`) | `ood_t` | `0.0581` / `0.795` / `0.0352` / **`0.746`** | **`0.0632`** / `0.803` / **`0.0384`** / **`0.732`** |
 
-- **Esito**: $\gamma = 1.0$ degrada `val`, `id` e `ood_s` (`macro_by_area`) perché l'escursione `32,4x` aumenta la varianza dei gradienti. Con $\gamma = 0.5$ il peso delle top-3 aree cala dal `51,1%` al `31,9%` riequilibrando indirettamente i climi (`Csa+BSk` `60,0% → 42,5%`, `Dfb+Cfb` `36,5% → 49,2%`), migliorando su **`val`** sia `overall` (`MASE 0.710 → 0.704`, `CRPS 0.0239 → 0.0237`) sia `macro_by_area` (`MAE 0.0457 → 0.0453`, `MASE 0.701 → 0.694`) e migliorando `macro_by_area` su **`id`** (`CRPS 0.0344`) e **`ood_s`** (`MAE 0.0737`, `MASE 0.791`, `CRPS 0.0447`, `Cov80 +1.5` pp). Su `overall` `ood_s`/`ood_t` il solo `seed 42` di $\gamma = 0.5$ paga l'outlier del seed (`media 3 seed = 0.761 / 0.791`).
+- **Esito**: $\gamma = 1.0$ degrada chiaramente `val` (`0.727`) e `id` (`0.783`) perché l'escursione `32,4x` aumenta la varianza dei gradienti. Al contrario, tra $\gamma = 0.0$ e $\gamma = 0.5$ l'effetto è **sostanzialmente neutro** entro la variabilità di singolo seed (`val`: `0.710` vs `0.704` su una std 3-seed di `±0.007`; `id`: `overall 0.767` vs `0.768`, `macro_by_area 0.787` vs `0.787`; `ood_s`: `macro_by_area 0.792` vs `0.791`, `overall 0.767` vs `0.776`; `ood_t`: `0.792` vs `0.806`, dove `seed 42` è il seed più sfavorevole dei tre). La pesatura temperata $\gamma = 0.5$ viene quindi mantenuta come scelta moderata di bilanciamento (riduce il peso delle top-3 aree dal `51,1%` al `31,9%` e riequilibra i climi `Csa+BSk 60,0% → 42,5%`, `Dfb+Cfb 36,5% → 49,2%`) senza degradare le prestazioni rispetto al training non pesato.
 
 ### 2.5 Scomposizione fattoriale 2×2: feature biofisiche (7) vs trend clear-sky (24)
 
@@ -179,6 +179,27 @@ In Sezione 2.2 l'esperimento `abl_mlp_no_domain_no_trends` disattivava insieme `
 
 Su 3 seed in `val` le 7 `domain_features` restano in testa su ogni singola metrica media (seppur con un margine contenuto entro ~0,5σ rispetto al rumore tra seed), quindi per coerenza di protocollo (`val`-only) vengono **mantenute** in `config.yaml`, documentando onestamente che il contributo dominante e più robusto OOD deriva dai 24 trend clear-sky.
 
+### 2.6 Verifica di robustezza di $\gamma$ e `domain_features` sulle viste spazio-temporali (`residual_mlp`, 3 seed)
+
+Le differenze tra varianti su `val` (es. `0.704` vs `0.710` per $\gamma$) sono dello stesso ordine della deviazione standard tra seed, e `val` condivide anni e climi con il `train`. Per verificare se le scelte reggono sotto shift, abbiamo ripetuto il confronto con `src/spatiotemporal_validation.py`, che lavora **solo dentro `DATA/train_multi_output_clear_sky`** (embargo 30 giorni, zero *test-set peeking* su `id`, `ood_s`, `ood_t`) e valuta shift spaziale (`val_spatial`), temporale (`val_temporal`) e combinato (`val_combined`). Sono state eseguite 5 configurazioni × 3 seed (`42/43/44`) = 15 run di `residual_mlp`, con la configurazione riportata in `configs/ablations_crop60/`. La MASE è identica con e senza CQR, perché la calibrazione non sposta la mediana. I numeri sono in `docs/figures/spatiotemporal/gamma_domain_3seeds.csv`.
+
+MASE, media ± deviazione standard su 3 seed:
+
+| Variante | `val_spatial` | `val_temporal` | `val_combined` |
+|---|---|---|---|
+| $\gamma=0.5$, 7 domain *(default)* | **0.7096 ± 0.0018** | 0.8391 ± 0.0246 | 0.7958 ± 0.0246 |
+| $\gamma=0.0$, 7 domain | 0.7150 ± 0.0030 | **0.8284 ± 0.0127** | **0.7820 ± 0.0085** |
+| $\gamma=1.0$, 7 domain | 0.7222 ± 0.0035 | 0.8780 ± 0.0204 | 0.8271 ± 0.0198 |
+| $\gamma=0.5$, 5 agrometeo | 0.7131 ± 0.0035 | 0.8400 ± 0.0255 | 0.8037 ± 0.0194 |
+| $\gamma=0.5$, 0 domain | 0.7108 ± 0.0039 | 0.8715 ± 0.0213 | 0.8060 ± 0.0166 |
+
+- **$\gamma = 1.0$ è peggiore** del default su tutte e tre le viste (`+0.013 / +0.039 / +0.031`), con scarti superiori a una deviazione standard. È l'unico effetto netto sul parametro $\gamma$ ed è coerente con l'ablation su `val`.
+- **$\gamma = 0.5$ e $\gamma = 0.0$ non sono distinguibili.** Il default vince sullo spaziale (`0.7096` vs `0.7150`), $\gamma = 0$ vince su temporale e combinata (`−0.011 / −0.014`), ma questi scarti rientrano nella variabilità tra seed e il segno non è coerente tra le viste. La pesatura per area va quindi considerata una scelta **neutra**, non un miglioramento dimostrato.
+- **Le `domain_features` non peggiorano la robustezza.** Sullo spaziale 7 e 0 feature di dominio sono pari (`0.7096` vs `0.7108`). Sul temporale senza feature di dominio la MASE sale a `0.8715` (`+0.032`, circa 1.3 deviazioni standard): un indizio a favore di tenerle, non una prova.
+- **Le 5 agrometeo non battono le 7** (`+0.004 / +0.001 / +0.008`): non c'è evidenza per rimuovere `ci_green_clear_sky` e `green_red_ratio_clear_sky`.
+- **Cautele di lettura.** Su `val_temporal` e `val_combined` la deviazione standard è alta (`0.013–0.025`), quindi solo scarti superiori a circa `0.03` sono interpretabili. La copertura `0.800` su `val_spatial` vale per costruzione (è la vista su cui è calibrato il CQR) e non è una prova di buona calibrazione. Le differenze di CRPS tra varianti sono trascurabili (`0.0274–0.0281` su `val_spatial`).
+
+**Decisione:** nessuna alternativa è migliore in modo netto e coerente su tutte e tre le viste, quindi `config.yaml` ($\gamma=0.5$, 7 `domain_features`) resta invariato e l'ensemble a 9 modelli non viene riaddestrato. La verifica è una conferma di robustezza interna, non un criterio di selezione.
 ---
 
 ## 3. Ablazione architetturale su `transformer`: Gating GLU (`use_gating`, `F = 27`, pre e post-CQR)
@@ -252,7 +273,7 @@ Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* su
 | **Gating GLU nel Transformer** | Con verifica `+cqr`, migliora MASE su tutti e 4 gli split (`val -0.013`, `id -0.014`, `ood_s -0.012`, `ood_t -0.004`) e CRPS su `val`/`id`/`ood_s` | **Mantenuto** (`true`) |
 | **CQR + Ensemble 3 seed** | Migliori risultati assoluti su tutti gli split di test (`MASE 0.732 / 0.727 / 0.762`, `val 0.687`) | **Attivo** in valutazione |
 | **Weather QC fisico & clipping** | Rimozione 55 inversioni storiche (`clean_history_weather: true`, [`weather_qc.md`](weather_qc.md)); neutra su `val` (`0.704` vs `0.705`), clipping futuro neutro su `val` e distorsivo su pioggia a media zero | **`clean_history_weather: true`**, `clip_future_weather: false` |
-| **Pesatura temperata per area (`sample_weight_by`)** | $\gamma=0.5$ batte $\gamma=0.0$ e $\gamma=1.0$ su `val` (`overall` `0.704` e `macro_by_area` `0.694`) e migliora `macro_by_area` su `id`/`ood_s` | **Attiva** (`area`, `0.5`) |
+| **Pesatura temperata per area (`sample_weight_by`)** | $\gamma=1.0$ degrada `val`/`id` (`ratio 32,4x`); $\gamma=0.5$ vs $\gamma=0.0$ è sostanzialmente neutro entro lo spread di singolo seed (`val 0.704` vs `0.710`, `id 0.768` vs `0.767`) pur riducendo il peso delle top-3 aree (`51,1% → 31,9%`) | **Attiva** (`area`, `0.5`) |
 
 ---
 

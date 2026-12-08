@@ -52,7 +52,7 @@ Il bootstrap sui test misura l’incertezza campionaria sulle aree a pesi fissat
 | *Riferimento seed `gru_encdec` (43/44 − 42)* | **+0,010** / +0,007 | **+0,021** / **+0,010** | **+0,010** / +0,004 | Scarto copertura fino a `+4,5` pp |
 | *Riferimento seed `transformer` (43/44 − 42)* | −0,004 / +0,002 | **+0,008** / **+0,010** | **−0,013** / **−0,009** | Scarto copertura fino a `+5,2` pp |
 
-- **Effetti solidi oltre l'incertezza:** su `id`, rimuovere `future_meteo` (`+0,044`), `domain+trends` (`+0,028`), `delta_t` (`+0,014`), includere `wind` (`+0,010`), o togliere il gating GLU nel Transformer (`+0,014`, e `+0,012` su `ood_s`) peggiora significativamente la MASE ben oltre la varianza campionaria sulle aree (mentre su `val` `residual_mlp_seed42` `0,704` batte tutte le varianti ablative).
+- **Effetti solidi oltre l'incertezza:** su `id`, rimuovere `future_meteo` (`+0,044`), `domain+trends` (`+0,028`), `delta_t` (`+0,014`), includere `wind` (`+0,010`), o togliere il gating GLU nel Transformer (`+0,014`, e `+0,012` su `ood_s`) peggiora significativamente la MASE ben oltre la varianza campionaria sulle aree (mentre su `val` rimuovere `future_meteo`, `trends`, `delta_t`, `residual` o attivare `with_wind`/`coupling_01`/`area_weight_10` peggiora nettamente oltre la std 3-seed `±0,007`).
 - **Attenzione allo spread tra seed su OOD:** poiché `residual_mlp_seed42` è il seed con errore OOD più alto dei tre (`seed 43/44 − 42` arriva a `−0,026` su `ood_s` e `−0,025` su `ood_t`), scarti negativi fino a `−0,020` su `ood_s`/`ood_t` per varianti addestrate sul solo `seed 42` rientrano nella variabilità stocastica del singolo seed.
 
 ## Limiti e riproduzione
