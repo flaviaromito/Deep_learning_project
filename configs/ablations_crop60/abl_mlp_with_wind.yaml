@@ -25,6 +25,10 @@ preprocessing:
   drop_features: []
   add_delta_t: true
   mask_wind_zeros: false
+  clean_history_weather: true
+  weather_temp_tolerance: 1.0
+  weather_temp_policy: mask_triplet
+  clip_future_weather: false
   domain_features:
   - vpd
   - gdd
@@ -33,9 +37,6 @@ preprocessing:
   - cloud_cover_total
   - ci_green_clear_sky
   - green_red_ratio_clear_sky
-  - ndvi_slope_clear_sky
-  - gndvi_slope_clear_sky
-  - evi_slope_clear_sky
 task:
   targets:
   - NDVI
@@ -95,6 +96,8 @@ training:
   early_stopping_patience: 10
   loss: pinball
   coupling_weight: 0.0
+  sample_weight_by: area
+  sample_weight_power: 0.5
   device: auto
 output:
   dir: runs

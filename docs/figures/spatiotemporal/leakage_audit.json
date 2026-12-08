@@ -1,0 +1,119 @@
+{
+  "spatial_80_20": {
+    "status": "PASS",
+    "mode": "area",
+    "train_areas": 20,
+    "val_areas": 11,
+    "train_windows": 44381,
+    "val_windows": 10917,
+    "shared_tiles": 0,
+    "shared_source_csv_ids": 0,
+    "train_climate_counts": {
+      "BSk": 13219,
+      "Cfa": 937,
+      "Cfb": 7397,
+      "Csa": 13425,
+      "Dfa": 593,
+      "Dfb": 8810
+    },
+    "val_climate_counts": {
+      "BSk": 3254,
+      "Cfb": 1896,
+      "Csa": 3503,
+      "Dfb": 2264
+    }
+  },
+  "spatiotemporal_4view": {
+    "status": "PASS",
+    "manifest_sha256": "f71ad68c99e3c8ad09ffa9f2dc5f591f62aa60a4f807cd0dc48a3862de62aab8",
+    "total_windows": 55298,
+    "unique_source_csv_ids": 11587,
+    "source_ids_shared_across_tiles": 0,
+    "tile_timestamp_hashes_verified": 31,
+    "early_latest_timestamp": "2018-12-31",
+    "late_earliest_timestamp": "2019-01-31",
+    "full_empty_calendar_days_between_periods": 30,
+    "max_window_calendar_span_days": 96,
+    "excluded_reasons": {
+      "cutoff_or_embargo": 4108,
+      "crosses_validation_end": 281,
+      "no_eligible_fitting_history": 589
+    },
+    "splits": {
+      "fitting": {
+        "windows": 24567,
+        "tiles": 19,
+        "source_csv_ids": 5761,
+        "min_timestamp": "2017-06-14",
+        "max_timestamp": "2018-12-31"
+      },
+      "val_spatial": {
+        "windows": 5750,
+        "tiles": 11,
+        "source_csv_ids": 1309,
+        "min_timestamp": "2017-07-02",
+        "max_timestamp": "2018-12-31"
+      },
+      "val_temporal": {
+        "windows": 14828,
+        "tiles": 19,
+        "source_csv_ids": 3651,
+        "min_timestamp": "2019-01-31",
+        "max_timestamp": "2019-12-31"
+      },
+      "val_combined": {
+        "windows": 4557,
+        "tiles": 8,
+        "source_csv_ids": 906,
+        "min_timestamp": "2019-02-04",
+        "max_timestamp": "2019-12-31"
+      },
+      "reserve": {
+        "windows": 618,
+        "tiles": 8,
+        "source_csv_ids": 235,
+        "min_timestamp": "2020-01-01",
+        "max_timestamp": "2020-05-30"
+      },
+      "excluded": {
+        "windows": 4978,
+        "tiles": 12,
+        "source_csv_ids": 2775,
+        "min_timestamp": "2018-10-24",
+        "max_timestamp": "2020-02-19"
+      }
+    },
+    "pairwise_active_splits": {
+      "fitting__val_spatial": {
+        "shared_tiles": 0,
+        "shared_source_csv_ids": 0,
+        "source_ids_with_overlapping_intervals": 0
+      },
+      "fitting__val_temporal": {
+        "shared_tiles": 19,
+        "shared_source_csv_ids": 261,
+        "source_ids_with_overlapping_intervals": 0
+      },
+      "fitting__val_combined": {
+        "shared_tiles": 0,
+        "shared_source_csv_ids": 0,
+        "source_ids_with_overlapping_intervals": 0
+      },
+      "val_spatial__val_temporal": {
+        "shared_tiles": 0,
+        "shared_source_csv_ids": 0,
+        "source_ids_with_overlapping_intervals": 0
+      },
+      "val_spatial__val_combined": {
+        "shared_tiles": 8,
+        "shared_source_csv_ids": 37,
+        "source_ids_with_overlapping_intervals": 0
+      },
+      "val_temporal__val_combined": {
+        "shared_tiles": 0,
+        "shared_source_csv_ids": 0,
+        "source_ids_with_overlapping_intervals": 0
+      }
+    }
+  }
+}

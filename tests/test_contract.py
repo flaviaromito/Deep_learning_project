@@ -52,18 +52,18 @@ class TestBatchContract(unittest.TestCase):
         batch_no_wind = make_dummy_batch(batch_size=4, num_features=20, seed=456)
         validate_batch(batch_no_wind, expected_num_features=20)
 
-        # Con drop_features=[wind] + 10 domain_features (F = 30, default): clear-sky alle colonne 17..19.
-        batch_f30 = make_dummy_batch(batch_size=4, num_features=30, seed=788)
-        validate_batch(batch_f30, expected_num_features=30)
+        # Con drop_features=[wind] + 7 domain_features (F = 27, default): clear-sky alle colonne 17..19.
+        batch_f27 = make_dummy_batch(batch_size=4, num_features=27, seed=788)
+        validate_batch(batch_f27, expected_num_features=27)
         for b in range(4):
-            lh = int(batch_f30["history_len"][b].item())
-            obs_counts = (~batch_f30["history_mask"][b, :lh, 17:20]).sum(dim=0)
+            lh = int(batch_f27["history_len"][b].item())
+            obs_counts = (~batch_f27["history_mask"][b, :lh, 17:20]).sum(dim=0)
             self.assertEqual(obs_counts.tolist(), [3, 3, 3])
-        self.assertTrue(batch_f30["future_mask"][:, :, 17:20].all().item())
+        self.assertTrue(batch_f27["future_mask"][:, :, 17:20].all().item())
 
-        # Con domain_features senza drop (F = 31): i 3 passaggi clear-sky restano alle colonne 18..20.
-        batch_dom = make_dummy_batch(batch_size=4, num_features=31, seed=789)
-        validate_batch(batch_dom, expected_num_features=31)
+        # Con domain_features senza drop (F = 28): i 3 passaggi clear-sky restano alle colonne 18..20.
+        batch_dom = make_dummy_batch(batch_size=4, num_features=28, seed=789)
+        validate_batch(batch_dom, expected_num_features=28)
         for b in range(4):
             lh = int(batch_dom["history_len"][b].item())
             obs_counts = (~batch_dom["history_mask"][b, :lh, 18:21]).sum(dim=0)
@@ -71,8 +71,8 @@ class TestBatchContract(unittest.TestCase):
         self.assertTrue(batch_dom["future_mask"][:, :, 18:21].all().item())
 
         # Con add_delta_t=False i tensori delta_t restano presenti ma azzerati.
-        batch_no_dt = make_dummy_batch(batch_size=4, num_features=31, add_delta_t=False, seed=101)
-        validate_batch(batch_no_dt, expected_num_features=31, check_delta_t_values=False)
+        batch_no_dt = make_dummy_batch(batch_size=4, num_features=28, add_delta_t=False, seed=101)
+        validate_batch(batch_no_dt, expected_num_features=28, check_delta_t_values=False)
         self.assertTrue((batch_no_dt["history_delta_t"] == 0.0).all().item())
         self.assertTrue((batch_no_dt["future_delta_t"] == 0.0).all().item())
         self.assertTrue((batch_no_dt["target_delta_t"] == 0.0).all().item())

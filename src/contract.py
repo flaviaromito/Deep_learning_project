@@ -70,14 +70,13 @@ DOMAIN_METEO_CLOUD_FEATURES: tuple[str, ...] = (
     "cloud_cover_total",
 )
 
-# 2) Canali bio-ottici e dinamici della clorofilla (validi solo sui passaggi clear-sky di history;
-#    SEMPRE mascherati al 100% in future per zero data leakage, esattamente come TARGET_HISTORY_FEATURES)
+# 2) Canali bio-ottici istantanei della clorofilla (validi solo sui passaggi clear-sky di history;
+#    SEMPRE mascherati al 100% in future per zero data leakage, esattamente come TARGET_HISTORY_FEATURES).
+#    Le variazioni e velocità temporali clear-sky (ΔI, ΔI/Δt) sono calcolate unicamente in
+#    `src/models/common.py:extract_clear_sky_trends` (nessuna duplicazione).
 DOMAIN_CHLOROPHYLL_FEATURES: tuple[str, ...] = (
     "ci_green_clear_sky",
     "green_red_ratio_clear_sky",
-    "ndvi_slope_clear_sky",
-    "gndvi_slope_clear_sky",
-    "evi_slope_clear_sky",
 )
 
 DOMAIN_FEATURE_NAMES: tuple[str, ...] = (
@@ -393,8 +392,8 @@ def make_dummy_batch(
     future_mask = torch.rand((batch_size, T_f, num_features), generator=gen) < 0.05
 
     # Simula i 3 passaggi clear-sky in history e 100% NaN in future sulle colonne target.
-    # - F = 30 (default: drop_features=[wind] + 10 domain_features): colonne (17, 18, 19);
-    # - F = 31 (21 base + 10 domain_features): colonne (18, 19, 20);
+    # - F = 27 (default: drop_features=[wind] + 7 domain_features): colonne (17, 18, 19);
+    # - F = 28 (21 base + 7 domain_features): colonne (18, 19, 20);
     # - F <= 21: ultime 3 colonne, coerentemente con VegetationDataset.
     if target_col_indices is None:
         if num_features == N_DEFAULT_FEATURES - 1 + len(DOMAIN_FEATURE_NAMES):

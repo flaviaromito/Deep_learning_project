@@ -390,8 +390,8 @@ def extract_clear_sky_trends(
         batch: dizionario del batch conforme al contratto.
         delta_t_scale: divisore in giorni (default 30.0).
         target_col_indices: indici 0-based delle 3 colonne `[NDVI, GNDVI, EVI]`
-            in `batch["history"]` (es. `(18, 19, 20)` anche quando le 10
-            `domain_features` sono appese in fondo portando `F = 31`).
+            in `batch["history"]` (es. `(17, 18, 19)` con `drop_features: [wind]` e
+            le 7 `domain_features` appese in fondo, `F = 27`).
             Se `None`, usa le ultime 3 colonne `(-3, -2, -1)`.
 
     Proprietà garantite:

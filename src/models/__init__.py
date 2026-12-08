@@ -59,9 +59,9 @@ def infer_num_features(cfg: Mapping[str, Any]) -> int:
 def infer_target_history_indices(cfg: Mapping[str, Any]) -> tuple[int, ...]:
     """Indici 0-based delle 3 colonne `[NDVI, GNDVI, EVI]` in `batch['history']`.
 
-    Quando `preprocessing.domain_features` è attivo (F = 31), le 10 feature di
-    dominio sono appese in fondo, quindi i 3 indici restano alle posizioni
-    `(18, 19, 20)` (oppure traslati se `drop_features` rimuove feature precedenti).
+    Quando `preprocessing.domain_features` è attivo (F = 28 con 21 base, F = 27 senza `wind`),
+    le 7 feature di dominio sono appese in fondo, quindi i 3 indici restano alle posizioni
+    `(18, 19, 20)` (oppure `(17, 18, 19)` se `drop_features` rimuove `wind`).
     Restituisce `()` se una delle 3 colonne storiche è stata rimossa in ablation.
     """
     prep = cfg.get("preprocessing") or {}

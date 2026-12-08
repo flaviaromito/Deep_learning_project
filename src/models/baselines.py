@@ -6,12 +6,16 @@ complesso è utile solo se la batte chiaramente. Qui ce ne sono due:
 1. `PersistenceModel` (zero parametri): prevede che gli indici restino uguali
    all'ultima osservazione clear-sky. È il riferimento minimo da battere.
 
-2. `ResidualMLPBaseline`: la prima rete neurale. Non legge i giorni uno per uno:
-   riassume history e future in un vettore di dimensione fissa per ciascuno dei
-   3 step futuri e lo passa in un piccolo MLP. È veloce e, rispetto alla
-   persistenza, usa il meteo; rispetto ai modelli sequenziali della Fase 2
-   (GRU/TCN, Transformer) non sfrutta l'ordine dei giorni. Il confronto tra
-   queste famiglie mostra quanto vale modellare davvero la sequenza.
+2. `ResidualMLPBaseline`: rete neurale compatta con riassunto causale.
+   Non legge i giorni uno per uno: riassume `history` e la finestra causale di
+   `future` fino a ciascun target (medie/integrali impliciti dei driver
+   agrometeo) insieme al giorno t0, al giorno del target, ai trend clear-sky
+   e alla codifica continua `delta_t`. Questo inductive bias perde l'ordine
+   fine giorno-per-giorno, ma agisce come filtro passa-basso contro il rumore
+   additivo del meteo futuro e non degrada al raddoppiare della lunghezza
+   della sequenza su `ood_s`; per questo è molto competitivo (e spesso
+   superiore ai singoli modelli sequenziali) sugli split OOD, oltre a
+   fornire un bias complementare nell'ensemble multi-architettura.
 
 Entrambi rispettano il contratto dei modelli (docs/batch_contract.md):
     preds = model(batch)    # (B, 3, 3, 3) = (batch, step, indice, quantile)
@@ -258,8 +262,11 @@ class ResidualMLPBaseline(nn.Module):
     - GELU: attivazione liscia, gradienti più regolari di ReLU;
     - Dropout: riduce l'overfitting sul train.
 
-    Limite (voluto, è una baseline): le medie perdono l'ordine dei giorni
-    (pioggia al giorno +1 o al giorno +10 pesano uguale).
+    Trade-off dell'inductive bias: le medie causali perdono l'ordine fine dei
+    singoli giorni (es. pioggia al giorno +1 o al giorno +10 pesano uguale
+    nella finestra), ma approssimano gli integrali cumulati dei driver
+    fisiologici (GDD, VPD, radiazione, pioggia) attenuando il rumore additivo
+    del meteo futuro e riducendo la varianza sulle sequenze lunghe OOD.
     """
 
     def __init__(

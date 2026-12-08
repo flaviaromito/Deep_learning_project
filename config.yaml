@@ -47,7 +47,11 @@ preprocessing:
   drop_features: [wind]         # rimossa dopo ablazione multi-seed su val (bug 52% zeri in history vs 26% negativi in future)
   add_delta_t: true             # feature temporali Δt rispetto a t0 e ai future_target_positions
   mask_wind_zeros: false        # disattivato perché wind è già rimossa in drop_features
-  domain_features:              # feature biofisiche della clorofilla e agrometeo ([] per disattivare in ablation)
+  clean_history_weather: true   # QC fisico E-OBS in history (inversioni termiche, limiti fisici)
+  weather_temp_tolerance: 1.0   # tolleranza in °C per le inversioni nella terna T_min <= T_avg <= T_max
+  weather_temp_policy: mask_triplet  # mask_triplet | ignore
+  clip_future_weather: false    # clipping fisico su wind/irradiance/rainfall >= 0 e humidity in [0, 100] in future
+  domain_features:              # 7 feature biofisiche della clorofilla e agrometeo ([] per disattivare in ablation)
     - vpd
     - gdd
     - heat_stress
@@ -55,9 +59,6 @@ preprocessing:
     - cloud_cover_total
     - ci_green_clear_sky
     - green_red_ratio_clear_sky
-    - ndvi_slope_clear_sky
-    - gndvi_slope_clear_sky
-    - evi_slope_clear_sky
 
 # -----------------------------------------------------------------------------
 # Vincoli fissati dalla traccia (non modificare)
@@ -83,7 +84,7 @@ model:
       num_layers: 2           # strati nascosti (Linear -> LayerNorm -> GELU -> Dropout)
       dropout: 0.1
       time_dim: 16            # dimensione della codifica sinusoidale dell'orizzonte (pari)
-      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
+      use_trend_features: true  # ΔI e ΔI/Δt da history (unico calcolo dei trend clear-sky)
       residual: true          # true: prevede la variazione rispetto a last_obs
       condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
     gru_encdec:
@@ -92,7 +93,7 @@ model:
       dropout: 0.25
       bidirectional_encoder: true  # BiGRU su history (tutta nota a t0); Decoder sempre causale
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
-      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
+      use_trend_features: true  # ΔI e ΔI/Δt da history (unico calcolo dei trend clear-sky)
       residual: true          # true: prevede la variazione rispetto a last_obs
       condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
     transformer:
@@ -104,7 +105,7 @@ model:
       dropout: 0.15
       use_gating: true        # true: gating GLU stile TFT in ingresso (false per ablation)
       head_hidden_dim: 32     # 3 piccole teste dedicate per NDVI/GNDVI/EVI (null = lineare)
-      use_trend_features: true  # ΔI e ΔI/Δt da history (per ablation senza pendenze: false + domain_features: [])
+      use_trend_features: true  # ΔI e ΔI/Δt da history (unico calcolo dei trend clear-sky)
       residual: true          # true: prevede la variazione rispetto a last_obs
       condition_on_last_obs: true  # true: mantiene last_obs in skip-connection sulla testa anche con residual: false
 
@@ -124,6 +125,8 @@ training:
   early_stopping_patience: 10 # epoche senza miglioramento in validazione; null per disattivare
   loss: pinball               # pinball (Pinball Loss sui quantili di task.quantiles)
   coupling_weight: 0.0        # penalità opzionale |ΔNDVI - ΔGNDVI| solo in train (val resta Pinball pura; 0.0 = spenta)
+  sample_weight_by: area      # none | area | climate (attiva su area dopo ablazione su val; val resta non pesata)
+  sample_weight_power: 0.5    # esponente gamma in w_g ∝ n_g^(-gamma): 0.5 attenua top-3 aree (51.1%->31.9%, ratio 5.7x)
   device: auto                # auto (cuda -> mps -> cpu) | cpu | cuda | mps
 
 # -----------------------------------------------------------------------------

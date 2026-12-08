@@ -30,6 +30,7 @@ import math
 import random
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -51,6 +52,7 @@ CHECKPOINT_FORMAT_VERSION = 1
 CHECKPOINT_NAME = "best.pt"
 CONFIG_USED_NAME = "config_used.yaml"
 HISTORY_NAME = "history.json"
+SAMPLE_WEIGHT_MODES: tuple[str, ...] = ("none", "area", "climate")
 
 
 # =============================================================================
@@ -152,6 +154,54 @@ def build_scheduler(
 # =============================================================================
 
 
+def compute_group_sample_weights(
+    loader: Iterable[Mapping[str, Any]],
+    group_by: str = "none",
+    power: float = 0.5,
+) -> dict[str, float] | None:
+    """Calcola pesi temperati per gruppo (`w_g ∝ n_g^(-power)`) sul solo `train_loader`.
+
+    Motivazione progettuale: nel train filtrato (20 aree), 3 aree generano il 51.1%
+    delle finestre (rapporto max/min 32.4x). Pesare la loss per gruppo con
+    `power in (0, 1]` invece di usare `WeightedRandomSampler` garantisce che ogni
+    finestra venga vista esattamente una volta per epoca, senza scartare dati dalle
+    aree grandi né ripetere decine di volte le aree piccole. I pesi sono normalizzati
+    a media 1.0 sui campioni di training e applicati SOLO in training (la validazione
+    resta sempre non pesata per confrontabilità).
+    """
+    mode = str(group_by).lower()
+    if mode not in SAMPLE_WEIGHT_MODES:
+        raise ValueError(
+            f"training.sample_weight_by non valido: {group_by!r}. Validi: {SAMPLE_WEIGHT_MODES}."
+        )
+    gamma = float(power)
+    if not math.isfinite(gamma) or gamma < 0.0 or gamma > 1.0:
+        raise ValueError(
+            f"training.sample_weight_power deve essere finito in [0.0, 1.0], trovato {power!r}."
+        )
+    if mode == "none" or gamma == 0.0:
+        return None
+
+    dataset = getattr(loader, "dataset", None)
+    attr = "_areas" if mode == "area" else "_climates"
+    labels_seq = getattr(dataset, attr, None) if dataset is not None else None
+    if labels_seq is not None:
+        counts = Counter(str(x) for x in labels_seq)
+    else:
+        counts = Counter()
+        for batch in loader:
+            counts.update(str(x) for x in batch[mode])
+
+    if not counts:
+        raise ValueError("Impossibile calcolare i pesi di gruppo su un train_loader vuoto.")
+
+    raw = {g: float(cnt) ** (-gamma) for g, cnt in counts.items()}
+    total = float(sum(counts.values()))
+    weighted_total = sum(cnt * raw[g] for g, cnt in counts.items())
+    scale = total / weighted_total
+    return {g: raw[g] * scale for g in counts}
+
+
 def _loader_len(loader: Iterable[Any]) -> int | None:
     """Restituisce il numero di batch del loader se noto, altrimenti None."""
     try:
@@ -168,6 +218,8 @@ def run_epoch(
     *,
     optimizer: torch.optim.Optimizer | None = None,
     grad_clip: float | None = None,
+    group_weights: Mapping[str, float] | None = None,
+    sample_weight_by: str = "none",
     check_contract: bool = False,
     check_delta_t_values: bool = True,
     show_progress: bool = False,
@@ -179,13 +231,16 @@ def run_epoch(
     Con `optimizer` aggiorna i pesi (training); senza, calcola solo la loss
     (validazione, modello in modalità eval e senza gradienti: il dropout è spento).
 
-    La media è pesata per il numero di target validi di ogni batch: l'ultimo
-    batch, più piccolo, conta quanto gli altri per elemento, quindi il risultato
-    non dipende da come i campioni sono divisi in batch.
+    La media è pesata per il numero di target validi (ed eventualmente per
+    `group_weights` sul solo training): l'ultimo batch, più piccolo, conta in
+    proporzione ai suoi pesi validi, quindi il risultato non dipende da come i
+    campioni sono divisi in batch.
 
     Args:
         grad_clip: se indicato, limita la norma globale del gradiente a questo
             valore prima di ogni aggiornamento (protegge da picchi su batch estremi).
+        group_weights: dizionario `{gruppo: peso}` stimato sul solo `train_loader`.
+        sample_weight_by: chiave del batch (`"area"` o `"climate"`) usata per i pesi.
         check_contract: se True controlla il primo batch con `validate_batch`,
             per scoprire subito dati non conformi invece di avere errori oscuri.
         check_delta_t_values: inoltrato a `validate_batch` (False quando
@@ -198,7 +253,7 @@ def run_epoch(
     model.train(training)
 
     total_loss = 0.0
-    total_valid = 0
+    total_weight = 0.0
     n_batches = _loader_len(loader)
     epoch_pbar = (
         tqdm(
@@ -221,12 +276,30 @@ def run_epoch(
             if check_contract and i == 0:
                 validate_batch(batch, check_delta_t_values=check_delta_t_values)
             batch = move_batch_to_device(batch, device)
-            n_valid = int((~batch["target_mask"]).sum().item())
+
+            sample_weights: torch.Tensor | None = None
+            if group_weights is not None:
+                sample_weights = torch.tensor(
+                    [group_weights[str(g)] for g in batch[sample_weight_by]],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                valid_per_sample = (~batch["target_mask"]).sum(dim=(1, 2)).to(sample_weights.dtype)
+                batch_weight = float((sample_weights * valid_per_sample).sum().item())
+            else:
+                batch_weight = float((~batch["target_mask"]).sum().item())
 
             with torch.set_grad_enabled(training):
                 preds = model(batch)
-                if isinstance(criterion, PinballLoss) and criterion.coupling_weight > 0.0:
-                    loss = criterion(preds, batch["target"], batch["target_mask"], last_obs=batch["last_obs"])
+                if isinstance(criterion, PinballLoss):
+                    last_obs_arg = batch["last_obs"] if criterion.coupling_weight > 0.0 else None
+                    loss = criterion(
+                        preds,
+                        batch["target"],
+                        batch["target_mask"],
+                        last_obs=last_obs_arg,
+                        sample_weights=sample_weights,
+                    )
                 else:
                     loss = criterion(preds, batch["target"], batch["target_mask"])
 
@@ -244,12 +317,12 @@ def run_epoch(
                     nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                 optimizer.step()
 
-            total_loss += loss.item() * n_valid
-            total_valid += n_valid
+            total_loss += loss.item() * batch_weight
+            total_weight += batch_weight
 
             if epoch_pbar is not None:
-                if total_valid > 0:
-                    epoch_pbar.set_postfix(loss=f"{total_loss / total_valid:.5f}", refresh=False)
+                if total_weight > 0.0:
+                    epoch_pbar.set_postfix(loss=f"{total_loss / total_weight:.5f}", refresh=False)
                 epoch_pbar.update(1)
             if overall_pbar is not None:
                 overall_pbar.update(1)
@@ -257,9 +330,9 @@ def run_epoch(
         if epoch_pbar is not None:
             epoch_pbar.close()
 
-    if total_valid == 0:
-        raise ValueError("Il loader non contiene target validi (vuoto o tutti mascherati).")
-    return total_loss / total_valid
+    if total_weight <= 0.0:
+        raise ValueError("Il loader non contiene target validi (vuoto, tutti mascherati o pesi nulli).")
+    return total_loss / total_weight
 
 
 # =============================================================================
@@ -274,27 +347,32 @@ def save_checkpoint(
     num_features: int,
     best_val_loss: float,
     best_epoch: int,
+    *,
+    domain_stats: Mapping[str, Mapping[str, float]] | None = None,
 ) -> None:
     """Salva best.pt: pesi e tutto ciò che serve per ricreare il modello.
 
-    Salvare anche la configurazione e `num_features` permette di ricaricare il
-    modello in qualsiasi momento, anche dopo aver cambiato config.yaml (altrimenti
-    cambiare ad esempio `hidden_dim` renderebbe illeggibili i vecchi pesi).
+    Salvare anche la configurazione, `num_features` ed eventuali `domain_stats`
+    stimate sul solo `train` permette di ricaricare e valutare il modello in
+    qualsiasi momento senza ricalcolare statistiche dai dati né introdurre leakage.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "format_version": CHECKPOINT_FORMAT_VERSION,
-            "model_state_dict": dict(model_state),
-            "config": copy.deepcopy(dict(cfg)),
-            "num_features": int(num_features),
-            "best_val_loss": float(best_val_loss),
-            "best_epoch": int(best_epoch),
-            "seed": int(cfg.get("seed", 42)),
-        },
-        path,
-    )
+    payload: dict[str, Any] = {
+        "format_version": CHECKPOINT_FORMAT_VERSION,
+        "model_state_dict": dict(model_state),
+        "config": copy.deepcopy(dict(cfg)),
+        "num_features": int(num_features),
+        "best_val_loss": float(best_val_loss),
+        "best_epoch": int(best_epoch),
+        "seed": int(cfg.get("seed", 42)),
+    }
+    if domain_stats is not None:
+        payload["domain_stats"] = {
+            "mean": {str(k): float(v) for k, v in domain_stats["mean"].items()},
+            "var": {str(k): float(v) for k, v in domain_stats["var"].items()},
+        }
+    torch.save(payload, path)
 
 
 def load_model_from_checkpoint(
@@ -452,6 +530,20 @@ def train(
     patience = tcfg.get("early_stopping_patience")
     patience = int(patience) if patience is not None and int(patience) > 0 else None
 
+    sample_weight_by = str(tcfg.get("sample_weight_by", "none")).lower()
+    sample_weight_power = float(tcfg.get("sample_weight_power", 0.5))
+    train_group_weights = compute_group_sample_weights(
+        train_loader, group_by=sample_weight_by, power=sample_weight_power
+    )
+
+    train_ds = getattr(train_loader, "dataset", None)
+    train_scaler = getattr(train_ds, "scaler", None) if train_ds is not None else None
+    domain_stats = (
+        train_scaler.domain_stats_dict()
+        if train_scaler is not None and hasattr(train_scaler, "domain_stats_dict")
+        else None
+    )
+
     out_dir = Path(output_dir) if output_dir is not None else default_output_dir(cfg)
     if save:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -461,6 +553,13 @@ def train(
     if verbose:
         n_params = sum(p.numel() for p in model.parameters())
         print(f"Modello: {cfg['model']['name']} ({n_params:,} parametri) | device: {device} | epoche: {epochs}")
+        if train_group_weights is not None:
+            w_vals = list(train_group_weights.values())
+            w_min, w_max = min(w_vals), max(w_vals)
+            print(
+                f"Pesatura train: group_by={sample_weight_by}, gamma={sample_weight_power:.2f}, "
+                f"gruppi={len(w_vals)}, w=[{w_min:.2f}, {w_max:.2f}] (ratio {w_max / w_min:.1f}x)"
+            )
 
     history: list[dict[str, Any]] = []
     best_val = math.inf
@@ -499,10 +598,11 @@ def train(
             start = time.time()
             lr = optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
 
-            # Training (eventualmente con coupling_weight > 0) e validazione (sempre Pinball pura).
+            # Training (eventualmente con coupling_weight > 0 / sample_weight_by) e validazione (sempre Pinball pura).
             train_loss = run_epoch(
                 model, train_loader, train_criterion, device,
                 optimizer=optimizer, grad_clip=grad_clip,
+                group_weights=train_group_weights, sample_weight_by=sample_weight_by,
                 check_contract=(epoch == 1), check_delta_t_values=check_delta_t,
                 show_progress=verbose,
                 progress_desc=f"Epoca {epoch:3d}/{epochs} [train]",
@@ -522,7 +622,15 @@ def train(
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 epochs_without_improvement = 0
                 if save:
-                    save_checkpoint(checkpoint_path, best_state, cfg, num_features, best_val, best_epoch)
+                    save_checkpoint(
+                        checkpoint_path,
+                        best_state,
+                        cfg,
+                        num_features,
+                        best_val,
+                        best_epoch,
+                        domain_stats=domain_stats,
+                    )
             else:
                 epochs_without_improvement += 1
 

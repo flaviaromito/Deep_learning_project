@@ -12,6 +12,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import torch
@@ -25,6 +26,7 @@ from src.eval import (
     PredictionSet,
     _forecast_season,
     _mae_by_group,
+    _prediction_set_days,
     apply_cqr_offsets,
     combine_ensemble_predictions,
     evaluate_split,
@@ -282,6 +284,15 @@ class TestCli(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_split_dirs(bad)
 
+    def test_eval_parser_and_cli_forward_cqr_by_days(self) -> None:
+        args = cli._build_parser().parse_args(["eval", "runs/a/best.pt", "--cqr-by-days"])
+        self.assertTrue(args.cqr_by_days)
+        with mock.patch("src.eval.run_evaluation", return_value=[]) as mocked:
+            rc = cli.main(["eval", "runs/a/best.pt", "--cqr-by-days", "--no-plots", "--save-preds"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(mocked.call_args.kwargs["cqr_by_days"])
+        self.assertFalse(mocked.call_args.kwargs["calibrate_cqr"])
+
 
 class TestCqrEnsembleAndSavePreds(unittest.TestCase):
     def test_fit_and_apply_cqr_offsets(self) -> None:
@@ -511,6 +522,162 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
                 self.assertEqual(rep["splits"]["test"]["n_samples"], 6)
                 self.assertTrue(np.isfinite(rep["splits"]["test"]["overall"]["mase"]))
                 self.assertTrue(np.isfinite(rep["splits"]["test"]["overall"]["crps"]))
+
+            # CQR per fascia di giorni (--cqr-by-days): singolo modello + ensemble, senza toccare metrics_cqr.json.
+            mtime_cqr = (root / "runs" / "mlp_test" / "eval" / "metrics_cqr.json").stat().st_mtime_ns
+            sum_days = root / "runs" / "summary_cqr_days"
+            days_reports = run_evaluation(
+                [r1.checkpoint_path, r2.checkpoint_path],
+                splits=("id",),
+                device="cpu",
+                summary_dir=sum_days,
+                save_preds=True,
+                cqr_by_days=True,
+                ensemble=True,
+                ensemble_name="ens_days",
+                make_plots=False,
+                project_root=root,
+                verbose=False,
+            )
+            self.assertEqual([r["experiment"] for r in days_reports], [
+                "mlp_test", "mlp_test+cqr_days", "pp_test", "pp_test+cqr_days", "ens_days", "ens_days+cqr_days"
+            ])
+            self.assertEqual(
+                (root / "runs" / "mlp_test" / "eval" / "metrics_cqr.json").stat().st_mtime_ns,
+                mtime_cqr,
+            )
+            mlp_days_json = json.loads(
+                (root / "runs" / "mlp_test" / "eval" / "metrics_cqr_days.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(mlp_days_json["cqr_mode"], "by_days")
+            offsets = np.asarray(mlp_days_json["cqr_offsets"])
+            self.assertEqual(offsets.shape, (5, N_TARGETS))
+            self.assertTrue(np.all(offsets >= 0.0))
+
+            raw_id = load_predictions_npz(root / "runs" / "mlp_test" / "eval" / "predictions_id.npz")
+            days_id = load_predictions_npz(root / "runs" / "mlp_test" / "eval" / "predictions_cqr_days_id.npz")
+            np.testing.assert_allclose(days_id["preds_raw"][..., 1], raw_id["preds_raw"][..., 1])
+            self.assertTrue((sum_days / "ens_days" / "metrics_cqr_days.json").is_file())
+            self.assertTrue((sum_days / "ens_days" / "predictions_cqr_days_id.npz").is_file())
+
+    def test_prediction_set_days_prefers_metadata_and_validates(self) -> None:
+        base_preds = np.zeros((2, N_FUTURE, N_TARGETS, 3), dtype=np.float32)
+        base_target = np.zeros((2, N_FUTURE, N_TARGETS), dtype=np.float32)
+        base_mask = np.zeros((2, N_FUTURE, N_TARGETS), dtype=bool)
+        meta = ForecastMetadata(
+            climates=["Csa", "Csa"],
+            dates=["2021-06-10", "2021-06-15"],
+            sample_indices=np.array([0, 1]),
+            target_days=np.array([[4, 9, 15], [5, 10, 30]], dtype=np.int64),
+        )
+        ps_meta = PredictionSet(
+            preds=base_preds,
+            target_raw=base_target,
+            target_mask=base_mask,
+            areas=["A1", "A1"],
+            target_delta_t=np.zeros((2, N_FUTURE), dtype=np.float32),
+            metadata=meta,
+        )
+        np.testing.assert_array_equal(_prediction_set_days(ps_meta), meta.target_days)
+
+        ps_dt = PredictionSet(
+            preds=base_preds,
+            target_raw=base_target,
+            target_mask=base_mask,
+            areas=["A1", "A1"],
+            target_delta_t=np.array([[3.0, 8.0, 14.0], [4.0, 9.0, 20.0]], dtype=np.float32),
+        )
+        np.testing.assert_array_equal(_prediction_set_days(ps_dt), ps_dt.target_delta_t)
+
+        ps_empty = PredictionSet(
+            preds=base_preds,
+            target_raw=base_target,
+            target_mask=base_mask,
+            areas=["A1", "A1"],
+            target_delta_t=np.zeros((2, N_FUTURE), dtype=np.float32),
+        )
+        with self.assertRaises(ValueError):
+            _prediction_set_days(ps_empty)
+
+    def test_eval_reuses_checkpoint_domain_stats_without_recomputing_on_train(self) -> None:
+        from src.train import save_checkpoint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tr_dir = root / "DATA" / "train_multi_output_clear_sky"
+            id_dir = root / "DATA" / "val_chopped_multi_output_clear_sky"
+            tr_dir.mkdir(parents=True)
+            id_dir.mkdir(parents=True)
+
+            # Scrive uno split id sintetico minimale conforme al contratto.
+            rng = np.random.default_rng(1)
+            n = 4
+            h_list, hm_list, f_list, fm_list = [], [], [], []
+            for _ in range(n):
+                h = np.ones((10, N_DEFAULT_FEATURES), dtype=np.float32) * 10.0
+                h[:, 1] = 50.0
+                hm = np.zeros((10, N_DEFAULT_FEATURES), dtype=bool)
+                hm[:, 18:21] = True
+                hm[[0, 5, 9], 18:21] = False
+                h[[0, 5, 9], 18:21] = 0.5
+                f = np.ones((12, N_DEFAULT_FEATURES), dtype=np.float32) * 10.0
+                f[:, 1] = 50.0
+                fm = np.zeros((12, N_DEFAULT_FEATURES), dtype=bool)
+                fm[:, 18:21] = True
+                h_list.append(h); hm_list.append(hm); f_list.append(f); fm_list.append(fm)
+            np.savez(
+                id_dir / "A_ID.npz",
+                history=np.array(h_list, dtype=object),
+                history_mask=np.array(hm_list, dtype=object),
+                future=np.array(f_list, dtype=object),
+                future_mask=np.array(fm_list, dtype=object),
+                future_target_positions=np.tile([2, 6, 11], (n, 1)).astype(np.int64),
+                target=rng.uniform(0.2, 0.7, size=(n, N_FUTURE, N_TARGETS)).astype(np.float32),
+                target_mask=np.zeros((n, N_FUTURE, N_TARGETS), dtype=bool),
+                climate=np.array(["Csa"] * n),
+            )
+            (id_dir / "A_ID.json").write_text(json.dumps({
+                "feature_names": list(FEATURE_NAMES),
+                "target_names": list(TARGET_NAMES),
+                "metadata_records": [{"climate": "Csa"}] * n,
+            }), encoding="utf-8")
+            (tr_dir / "scaler.json").write_text(json.dumps({
+                "mode": "standardization_arcsinh",
+                "eps": 1e-5,
+                "mean": [0.0] * N_DEFAULT_FEATURES,
+                "var": [1.0] * N_DEFAULT_FEATURES,
+                "target_mean": [0.4, 0.45, 0.3],
+                "target_var": [0.03, 0.02, 0.02],
+            }), encoding="utf-8")
+
+            cfg = _cfg()
+            cfg["data"]["root"] = "DATA"
+            cfg["data"]["splits"] = {"train": "train_multi_output_clear_sky", "id": "val_chopped_multi_output_clear_sky"}
+            cfg["data"]["scaler_file"] = "train_multi_output_clear_sky/scaler.json"
+            cfg["preprocessing"]["domain_features"] = ["vpd"]
+            nf = infer_num_features(cfg)
+            model = build_model(cfg, nf)
+            ckpt_path = root / "runs" / "dom_ckpt" / "best.pt"
+            save_checkpoint(
+                ckpt_path, model.state_dict(), cfg, nf, 0.1, 1,
+                domain_stats={"mean": {"vpd": 0.65}, "var": {"vpd": 0.25}},
+            )
+
+            with mock.patch(
+                "src.preprocessing.compute_domain_feature_stats",
+                side_effect=AssertionError("eval non deve ricalcolare domain_stats sul train"),
+            ):
+                reports = run_evaluation(
+                    [ckpt_path],
+                    splits=("id",),
+                    device="cpu",
+                    summary_dir=root / "runs" / "sum",
+                    make_plots=False,
+                    project_root=root,
+                    verbose=False,
+                )
+            self.assertEqual(len(reports), 1)
+            self.assertEqual(reports[0]["splits"]["id"]["n_samples"], n)
 
 
 if __name__ == "__main__":

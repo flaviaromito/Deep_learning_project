@@ -40,6 +40,9 @@ SUPPORTED_SCALER_MODE = "standardization_arcsinh"
 # Indici colonne canoniche grezze usate per calcolare le feature di dominio e il masking del vento
 _COL_WIND = FEATURE_NAMES.index("wind")
 _COL_HUM = FEATURE_NAMES.index("humidity")
+_COL_IRR = FEATURE_NAMES.index("solar_irradiance")
+_COL_RAIN = FEATURE_NAMES.index("rainfall")
+_COL_PRESS = FEATURE_NAMES.index("pressure")
 _COL_TAVG = FEATURE_NAMES.index("avg_temperature")
 _COL_TMIN = FEATURE_NAMES.index("min_temperature")
 _COL_TMAX = FEATURE_NAMES.index("max_temperature")
@@ -50,35 +53,7 @@ _COL_NDVI = FEATURE_NAMES.index("target_history_avg_NDVI_clear_sky")
 _COL_GNDVI = FEATURE_NAMES.index("target_history_avg_GNDVI_clear_sky")
 _COL_EVI = FEATURE_NAMES.index("target_history_avg_EVI_clear_sky")
 
-# Statistiche (media e varianza) calcolate ESCLUSIVAMENTE sulle osservazioni valide di
-# `DATA/train_multi_output_clear_sky` (tutte le 84 aree del train, coerentemente con lo
-# `scaler.json` fornito dai docenti; zero data leakage verso gli split di test id/ood_s/ood_t).
-# Verificate tramite `compute_domain_feature_stats()` nei test unitari.
-TRAIN_DOMAIN_FEATURE_MEAN: dict[str, float] = {
-    "vpd": 0.711054248409,
-    "gdd": 11.705818904502,
-    "heat_stress": 0.537993124006,
-    "diurnal_temp_range": 12.386432557163,
-    "cloud_cover_total": 2.204084387454,
-    "ci_green_clear_sky": 2.264330629918,
-    "green_red_ratio_clear_sky": 0.930721907364,
-    "ndvi_slope_clear_sky": -0.000525097040,
-    "gndvi_slope_clear_sky": -0.000284302500,
-    "evi_slope_clear_sky": -0.000409332996,
-}
-
-TRAIN_DOMAIN_FEATURE_VAR: dict[str, float] = {
-    "vpd": 0.272082975349,
-    "gdd": 37.648117506945,
-    "heat_stress": 2.375285998246,
-    "diurnal_temp_range": 16.799807728895,
-    "cloud_cover_total": 106.031688964564,
-    "ci_green_clear_sky": 1.530507149208,
-    "green_red_ratio_clear_sky": 0.049806065778,
-    "ndvi_slope_clear_sky": 0.000235852283,
-    "gndvi_slope_clear_sky": 0.000220884088,
-    "evi_slope_clear_sky": 0.000213312117,
-}
+WEATHER_TEMP_POLICIES: tuple[str, ...] = ("mask_triplet", "ignore")
 
 # Statistiche (media e varianza) del solo vento positivo (`wind > 0.0`) sulle osservazioni
 # storiche valide di `DATA/train_multi_output_clear_sky` (escludendo gli zeri anomali
@@ -114,11 +89,103 @@ def apply_wind_zero_mask(
     return out_val, out_mask
 
 
+def apply_history_weather_qc(
+    values: np.ndarray,
+    masks: np.ndarray,
+    *,
+    temp_tolerance: float = 1.0,
+    temp_policy: str = "mask_triplet",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Controllo di coerenza fisica sulle covariate meteo storiche (E-OBS).
+
+    Segnala come mancanti (`mask = True`, valore `NaN`) le misure storiche
+    osservate che violano i limiti fisici delle variabili E-OBS:
+    - `wind < 0`, `solar_irradiance < 0`, `rainfall < 0`;
+    - `humidity < 0` o `humidity > 100`;
+    - `pressure <= 0`;
+    - inversioni termiche oltre `temp_tolerance` °C tra `(min_temperature, avg_temperature, max_temperature)`:
+      con `temp_policy="mask_triplet"` invalida tutti i membri osservati della terna nella riga;
+      con `temp_policy="ignore"` salta il controllo termico mantenendo i controlli scalari.
+    """
+    if not np.isfinite(temp_tolerance) or temp_tolerance < 0.0:
+        raise ValueError(
+            f"temp_tolerance deve essere finito e >= 0, trovato {temp_tolerance}."
+        )
+    if temp_policy not in WEATHER_TEMP_POLICIES:
+        raise ValueError(
+            f"temp_policy non valido: '{temp_policy}'. Validi: {WEATHER_TEMP_POLICIES}."
+        )
+
+    out_dtype = values.dtype if np.issubdtype(np.asarray(values).dtype, np.floating) else np.float32
+    out_val = np.array(values, dtype=out_dtype, copy=True)
+    out_mask = np.array(masks, dtype=bool, copy=True)
+    if out_val.ndim != 2 or out_val.shape != out_mask.shape or out_val.shape[1] != N_DEFAULT_FEATURES:
+        raise ValueError(
+            f"Attesi array 2D (N_rows, {N_DEFAULT_FEATURES}), trovati values={out_val.shape}, masks={out_mask.shape}."
+        )
+
+    valid = (~out_mask) & np.isfinite(out_val)
+    invalid = np.zeros_like(out_mask, dtype=bool)
+
+    for col in (_COL_WIND, _COL_IRR, _COL_RAIN):
+        invalid[:, col] |= valid[:, col] & (out_val[:, col] < 0.0)
+    invalid[:, _COL_HUM] |= valid[:, _COL_HUM] & ((out_val[:, _COL_HUM] < 0.0) | (out_val[:, _COL_HUM] > 100.0))
+    invalid[:, _COL_PRESS] |= valid[:, _COL_PRESS] & (out_val[:, _COL_PRESS] <= 0.0)
+
+    if temp_policy == "mask_triplet":
+        tol = float(temp_tolerance)
+        inconsistent = (
+            (valid[:, _COL_TMIN] & valid[:, _COL_TAVG] & (out_val[:, _COL_TMIN] > out_val[:, _COL_TAVG] + tol))
+            | (valid[:, _COL_TAVG] & valid[:, _COL_TMAX] & (out_val[:, _COL_TAVG] > out_val[:, _COL_TMAX] + tol))
+            | (valid[:, _COL_TMIN] & valid[:, _COL_TMAX] & (out_val[:, _COL_TMIN] > out_val[:, _COL_TMAX] + tol))
+        )
+        if np.any(inconsistent):
+            for col in (_COL_TAVG, _COL_TMIN, _COL_TMAX):
+                invalid[:, col] |= inconsistent & valid[:, col]
+
+    if np.any(invalid):
+        out_mask[invalid] = True
+        out_val[invalid] = np.nan
+    return out_val, out_mask
+
+
+def apply_future_weather_clip(
+    values: np.ndarray,
+    masks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Clipping ai limiti fisici delle sole covariate meteo future rumorose con unità note.
+
+    Preserva intatte le maschere di disponibilità (nessuna modifica a `masks`).
+    - `wind`, `solar_irradiance`, `rainfall` -> `>= 0.0`;
+    - `humidity` -> `[0.0, 100.0]`.
+    Non interviene su `pressure`, temperature né sulle colonne delle nubi.
+    """
+    out_dtype = values.dtype if np.issubdtype(np.asarray(values).dtype, np.floating) else np.float32
+    out_val = np.array(values, dtype=out_dtype, copy=True)
+    out_mask = np.array(masks, dtype=bool, copy=True)
+    if out_val.ndim != 2 or out_val.shape != out_mask.shape or out_val.shape[1] != N_DEFAULT_FEATURES:
+        raise ValueError(
+            f"Attesi array 2D (N_rows, {N_DEFAULT_FEATURES}), trovati values={out_val.shape}, masks={out_mask.shape}."
+        )
+
+    valid = (~out_mask) & np.isfinite(out_val)
+    for col in (_COL_WIND, _COL_IRR, _COL_RAIN):
+        sel = valid[:, col]
+        if np.any(sel):
+            out_val[sel, col] = np.maximum(out_val[sel, col], 0.0)
+
+    sel_hum = valid[:, _COL_HUM]
+    if np.any(sel_hum):
+        out_val[sel_hum, _COL_HUM] = np.clip(out_val[sel_hum, _COL_HUM], 0.0, 100.0)
+
+    return out_val, out_mask
+
+
 def compute_domain_features(
     raw_values: np.ndarray,
     raw_masks: np.ndarray,
-    window_offsets: np.ndarray,
-    domain_names: Sequence[str],
+    window_offsets: np.ndarray | None = None,
+    domain_names: Sequence[str] = DOMAIN_FEATURE_NAMES,
     *,
     is_future: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -129,20 +196,20 @@ def compute_domain_features(
       o `NaN`) resta `NaN` con `mask=True` anche nella feature derivata.
     - **Zero leakage futuro**: se `is_future=True`, tutte le feature in `DOMAIN_CHLOROPHYLL_FEATURES`
       sono interamente `NaN` con `mask=True` al 100%.
-    - **Zero leakage tra finestre**: le derivate temporali clear-sky (`*_slope_clear_sky`) sono
-      calcolate rigorosamente all'interno dei confini `[window_offsets[w] : window_offsets[w+1]]`
-      di ciascuna finestra e definite solo sui giorni con acquisizione clear-sky valida ($t_{-1}, t_0$).
+    - **Nessuna ridondanza sui trend**: le derivate temporali clear-sky (ΔI, ΔI/Δt)
+      sono calcolate esclusivamente in `src/models/common.py:extract_clear_sky_trends`.
 
     Args:
         raw_values: array `(N_rows, 21)` sulle unità fisiche grezze (prima dello scaler e di `drop_features`).
         raw_masks: array bool `(N_rows, 21)` (`True` = mancante).
-        window_offsets: array int64 `(n_windows + 1,)` con gli offset CSR delle finestre in `raw_values`.
+        window_offsets: opzionale (mantenuto per retrocompatibilità API; non utilizzato).
         domain_names: sequenza ordinata di nomi da `DOMAIN_FEATURE_NAMES`.
         is_future: `True` per la sequenza `future`, `False` per `history`.
 
     Returns:
         `(dom_values, dom_masks)` di shape `(N_rows, len(domain_names))`, rispettivamente `float32` e `bool`.
     """
+    _ = window_offsets
     n_rows = int(raw_values.shape[0])
     k = len(domain_names)
     if k == 0:
@@ -211,7 +278,7 @@ def compute_domain_features(
         computed_val["cloud_cover_total"] = np.where(m, np.nan, tot).astype(np.float32)
         computed_msk["cloud_cover_total"] = m
 
-    # 6-10. Feature bio-ottiche e dinamiche della clorofilla (SOLO su history clear-sky)
+    # 6-7. Feature bio-ottiche della clorofilla (SOLO su history clear-sky)
     chl_needed = needed & set(DOMAIN_CHLOROPHYLL_FEATURES)
     if chl_needed:
         if is_future:
@@ -221,49 +288,22 @@ def compute_domain_features(
                 computed_val[name] = nan_col.copy()
                 computed_msk[name] = true_col.copy()
         else:
-            if "ci_green_clear_sky" in chl_needed or "green_red_ratio_clear_sky" in chl_needed:
-                gndvi, m_g = _col(_COL_GNDVI)
-                g_clip = np.clip(np.where(m_g, 0.0, gndvi), -0.95, 0.95)
+            gndvi, m_g = _col(_COL_GNDVI)
+            g_clip = np.clip(np.where(m_g, 0.0, gndvi), -0.95, 0.95)
 
-                if "ci_green_clear_sky" in chl_needed:
-                    cig = (2.0 * g_clip) / (1.0 - g_clip)
-                    computed_val["ci_green_clear_sky"] = np.where(m_g, np.nan, cig).astype(np.float32)
-                    computed_msk["ci_green_clear_sky"] = m_g
+            if "ci_green_clear_sky" in chl_needed:
+                cig = (2.0 * g_clip) / (1.0 - g_clip)
+                computed_val["ci_green_clear_sky"] = np.where(m_g, np.nan, cig).astype(np.float32)
+                computed_msk["ci_green_clear_sky"] = m_g
 
-                if "green_red_ratio_clear_sky" in chl_needed:
-                    ndvi, m_n = _col(_COL_NDVI)
-                    m_gn = m_g | m_n
-                    n_clip = np.clip(np.where(m_gn, 0.0, ndvi), -0.95, 0.95)
-                    g_c2 = np.clip(np.where(m_gn, 0.0, gndvi), -0.95, 0.95)
-                    gr = ((1.0 - g_c2) / (1.0 + g_c2)) * ((1.0 + n_clip) / (1.0 - n_clip))
-                    computed_val["green_red_ratio_clear_sky"] = np.where(m_gn, np.nan, gr).astype(np.float32)
-                    computed_msk["green_red_ratio_clear_sky"] = m_gn
-
-            slope_specs = (
-                ("ndvi_slope_clear_sky", _COL_NDVI),
-                ("gndvi_slope_clear_sky", _COL_GNDVI),
-                ("evi_slope_clear_sky", _COL_EVI),
-            )
-            active_slopes = [(name, col_i) for name, col_i in slope_specs if name in chl_needed]
-            if active_slopes:
-                n_windows = len(window_offsets) - 1
-                for name, col_i in active_slopes:
-                    sl_val = np.full(n_rows, np.nan, dtype=np.float32)
-                    sl_msk = np.ones(n_rows, dtype=bool)
-                    col_vals = raw_values[:, col_i]
-                    col_valid = ~eff_mask[:, col_i]
-                    for w in range(n_windows):
-                        ws = int(window_offsets[w])
-                        we = int(window_offsets[w + 1])
-                        vp = np.flatnonzero(col_valid[ws:we])
-                        if vp.size >= 2:
-                            dt = (vp[1:] - vp[:-1]).astype(np.float64)
-                            abs_pos = ws + vp
-                            dv = col_vals[abs_pos[1:]].astype(np.float64) - col_vals[abs_pos[:-1]].astype(np.float64)
-                            sl_val[abs_pos[1:]] = (dv / dt).astype(np.float32)
-                            sl_msk[abs_pos[1:]] = False
-                    computed_val[name] = sl_val
-                    computed_msk[name] = sl_msk
+            if "green_red_ratio_clear_sky" in chl_needed:
+                ndvi, m_n = _col(_COL_NDVI)
+                m_gn = m_g | m_n
+                n_clip = np.clip(np.where(m_gn, 0.0, ndvi), -0.95, 0.95)
+                g_c2 = np.clip(np.where(m_gn, 0.0, gndvi), -0.95, 0.95)
+                gr = ((1.0 - g_c2) / (1.0 + g_c2)) * ((1.0 + n_clip) / (1.0 - n_clip))
+                computed_val["green_red_ratio_clear_sky"] = np.where(m_gn, np.nan, gr).astype(np.float32)
+                computed_msk["green_red_ratio_clear_sky"] = m_gn
 
     out_values = np.column_stack([computed_val[name] for name in domain_names]).astype(np.float32, copy=False)
     out_masks = np.column_stack([computed_msk[name] for name in domain_names]).astype(bool, copy=False)
@@ -273,33 +313,99 @@ def compute_domain_features(
 def compute_domain_feature_stats(
     train_dir: str | Path,
     domain_names: Sequence[str] = DOMAIN_FEATURE_NAMES,
+    *,
+    allowed_areas: Sequence[str] | None = None,
+    indices: Sequence[int] | np.ndarray | None = None,
+    mask_wind_zeros: bool = False,
+    clean_history_weather: bool = False,
+    weather_temp_tolerance: float = 1.0,
+    weather_temp_policy: str = "mask_triplet",
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Calcola media e varianza delle feature di dominio sulle sole osservazioni valide di `train_dir`.
+    """Calcola media e varianza delle feature di dominio sulle sole osservazioni di training.
 
-    Non usa mai dati fuori dal `train` né `future_noise` (legge solo `history` e `history_mask`).
+    Supporta il filtraggio per `allowed_areas` (es. le sole aree di `train`, escludendo
+    `val` e le aree scartate `crop < 60%`) oppure per `indices` globali (es. i soli
+    indici di `fitting` nella validazione spazio-temporale), applicando gli stessi
+    controlli fisici (`mask_wind_zeros`, `clean_history_weather`) di `VegetationDataset`.
+    Non usa mai dati fuori dal train né `future_noise` (legge solo `history` e `history_mask`).
     """
+    if allowed_areas is not None and indices is not None:
+        raise ValueError("Specificare solo uno tra `allowed_areas` e `indices`, non entrambi.")
+
     t_dir = Path(train_dir)
     npz_files = sorted(t_dir.glob("*.npz"))
     if not npz_files:
         raise FileNotFoundError(f"Nessun file .npz trovato in {t_dir}")
 
+    area_filter: set[str] | None = set(allowed_areas) if allowed_areas is not None else None
+    if area_filter is not None:
+        available = {p.stem for p in npz_files}
+        missing = sorted(area_filter - available)
+        if missing:
+            raise ValueError(f"Aree richieste non presenti in {t_dir}: {missing}")
+
+    sorted_req_indices: np.ndarray | None = None
+    if indices is not None:
+        sorted_req_indices = np.sort(np.asarray(indices, dtype=np.int64))
+        if sorted_req_indices.ndim != 1:
+            raise ValueError("`indices` deve essere un array/sequenza 1D.")
+        if sorted_req_indices.size == 0:
+            raise ValueError("`indices` non può essere vuoto.")
+        if sorted_req_indices[0] < 0:
+            raise IndexError(f"Indice negativo non valido in `indices`: {sorted_req_indices[0]}")
+
     k = len(domain_names)
+    if k == 0:
+        return {}, {}
+
     sums = np.zeros(k, dtype=np.float64)
     sq_sums = np.zeros(k, dtype=np.float64)
     cnts = np.zeros(k, dtype=np.int64)
+    global_cursor = 0
 
     for npz_path in npz_files:
+        if area_filter is not None and npz_path.stem not in area_filter:
+            continue
+
         with np.load(npz_path, allow_pickle=True) as d:
             h_arr = d["history"]
             hm_arr = d["history_mask"]
             n = len(h_arr)
+            area_start = global_cursor
+            area_end = global_cursor + n
+            global_cursor = area_end
+
             if n == 0:
                 continue
-            h_lens = np.array([h_arr[i].shape[0] for i in range(n)], dtype=np.int64)
-            offsets = np.zeros(n + 1, dtype=np.int64)
+
+            if sorted_req_indices is not None:
+                lo = int(np.searchsorted(sorted_req_indices, area_start, side="left"))
+                hi = int(np.searchsorted(sorted_req_indices, area_end, side="left"))
+                if lo == hi:
+                    continue
+                local_sel = sorted_req_indices[lo:hi] - area_start
+                h_sel = h_arr[local_sel]
+                hm_sel = hm_arr[local_sel]
+            else:
+                h_sel = h_arr
+                hm_sel = hm_arr
+
+            n_sel = len(h_sel)
+            h_lens = np.array([h_sel[i].shape[0] for i in range(n_sel)], dtype=np.int64)
+            offsets = np.zeros(n_sel + 1, dtype=np.int64)
             np.cumsum(h_lens, out=offsets[1:])
-            h_cat = np.concatenate(list(h_arr), axis=0).astype(np.float32, copy=False)
-            hm_cat = np.concatenate(list(hm_arr), axis=0).astype(bool, copy=False)
+            h_cat = np.concatenate(list(h_sel), axis=0).astype(np.float32, copy=False)
+            hm_cat = np.concatenate(list(hm_sel), axis=0).astype(bool, copy=False) | ~np.isfinite(h_cat)
+
+            if mask_wind_zeros:
+                h_cat, hm_cat = apply_wind_zero_mask(h_cat, hm_cat)
+            if clean_history_weather:
+                h_cat, hm_cat = apply_history_weather_qc(
+                    h_cat,
+                    hm_cat,
+                    temp_tolerance=weather_temp_tolerance,
+                    temp_policy=weather_temp_policy,
+                )
 
             dom_val, dom_msk = compute_domain_features(
                 h_cat, hm_cat, offsets, domain_names, is_future=False
@@ -310,6 +416,11 @@ def compute_domain_feature_stats(
                 sums[j] += v.sum()
                 sq_sums[j] += np.dot(v, v)
                 cnts[j] += v.size
+
+    if sorted_req_indices is not None and sorted_req_indices[-1] >= global_cursor:
+        raise IndexError(
+            f"Indice {sorted_req_indices[-1]} fuori range per split con {global_cursor} campioni."
+        )
 
     if np.any(cnts == 0):
         empty_names = [domain_names[j] for j in range(k) if cnts[j] == 0]
@@ -428,8 +539,10 @@ class ArcsinhScaler:
         self.std = np.sqrt(self.var + self.eps)
         self.target_std = np.sqrt(self.target_var + self.eps)
 
-        d_mean_src = TRAIN_DOMAIN_FEATURE_MEAN if domain_mean is None else domain_mean
-        d_var_src = TRAIN_DOMAIN_FEATURE_VAR if domain_var is None else domain_var
+        if (domain_mean is None) != (domain_var is None):
+            raise ValueError("domain_mean e domain_var devono essere entrambi valorizzati oppure entrambi None.")
+        d_mean_src = {} if domain_mean is None else domain_mean
+        d_var_src = {} if domain_var is None else domain_var
         self.domain_mean: dict[str, float] = {str(k): float(v) for k, v in d_mean_src.items()}
         self.domain_var: dict[str, float] = {str(k): float(v) for k, v in d_var_src.items()}
         if set(self.domain_mean) != set(self.domain_var):
@@ -440,6 +553,32 @@ class ArcsinhScaler:
             raise ValueError("domain_mean/domain_var contengono valori non finiti o varianze negative.")
         self.domain_std: dict[str, float] = {
             k: float(np.sqrt(self.domain_var[k] + self.eps)) for k in self.domain_mean
+        }
+
+    def with_domain_stats(
+        self,
+        domain_mean: Mapping[str, float],
+        domain_var: Mapping[str, float],
+    ) -> "ArcsinhScaler":
+        """Restituisce una copia dello scaler con `domain_mean` e `domain_var` impostati."""
+        return ArcsinhScaler(
+            mean=self.mean,
+            var=self.var,
+            target_mean=self.target_mean,
+            target_var=self.target_var,
+            eps=self.eps,
+            mode=self.mode,
+            domain_mean=domain_mean,
+            domain_var=domain_var,
+        )
+
+    def domain_stats_dict(self) -> dict[str, dict[str, float]] | None:
+        """Restituisce `{"mean": ..., "var": ...}` delle feature di dominio se presenti, altrimenti None."""
+        if not self.domain_mean:
+            return None
+        return {
+            "mean": {str(k): float(v) for k, v in self.domain_mean.items()},
+            "var": {str(k): float(v) for k, v in self.domain_var.items()},
         }
 
     @classmethod
@@ -486,20 +625,60 @@ class ArcsinhScaler:
         cfg: Mapping[str, Any] | None = None,
         *,
         project_root: Path = PROJECT_ROOT,
+        train_val_split: TrainValSplit | None = None,
+        domain_stats: Mapping[str, Mapping[str, float]] | None = None,
+        fit_indices: Sequence[int] | np.ndarray | None = None,
     ) -> "ArcsinhScaler":
-        """Carica lo scaler del train indicato in `config.yaml` (`data.scaler_file`).
+        """Carica lo scaler del train da `config.yaml` e stima eventuali stats di dominio sul solo train.
 
-        Se `preprocessing.mask_wind_zeros` è True, sostituisce le statistiche della
-        colonna `wind` con quelle calcolate sul solo vento positivo (`wind > 0.0`)
-        del train, evitando lo shift statistico dovuto al 52.3% di zeri mascherati.
+        - Le statistiche delle 21 feature base e dei 3 target provengono da `data.scaler_file`
+          (`scaler.json` ufficiale dei docenti; se `mask_wind_zeros` è True, aggiorna `wind` su `wind > 0`).
+        - Se `domain_stats` è fornito (es. caricato da `best.pt`), lo applica direttamente.
+        - Altrimenti, se `preprocessing.domain_features` è non vuoto e `normalize_features` è True,
+          stima `(domain_mean, domain_var)` esclusivamente sul sottoinsieme di training effettivo
+          (`fit_indices` oppure `train_val_split.train_areas` / `train_indices`), applicando gli stessi
+          controlli fisici (`clean_history_weather`, `mask_wind_zeros`). Zero leakage verso `val` o test.
         """
         if cfg is None:
             cfg = load_config()
         data_cfg = cfg["data"]
+        prep = cfg.get("preprocessing") or {}
         scaler_path = Path(project_root) / data_cfg["root"] / data_cfg["scaler_file"]
         scaler = cls.from_json(scaler_path)
-        if bool((cfg.get("preprocessing") or {}).get("mask_wind_zeros", False)):
+        mask_wind_zeros = bool(prep.get("mask_wind_zeros", False))
+        if mask_wind_zeros:
             scaler = scaler.with_positive_wind_stats()
+
+        domain_names = tuple(str(f) for f in (prep.get("domain_features") or []))
+        if domain_stats is not None:
+            scaler = scaler.with_domain_stats(domain_stats["mean"], domain_stats["var"])
+        elif domain_names and bool(prep.get("normalize_features", True)):
+            train_dir = Path(project_root) / data_cfg["root"] / data_cfg["splits"]["train"]
+            qc_kwargs = {
+                "mask_wind_zeros": mask_wind_zeros,
+                "clean_history_weather": bool(prep.get("clean_history_weather", False)),
+                "weather_temp_tolerance": float(prep.get("weather_temp_tolerance", 1.0)),
+                "weather_temp_policy": str(prep.get("weather_temp_policy", "mask_triplet")),
+            }
+            if fit_indices is not None:
+                d_mean, d_var = compute_domain_feature_stats(
+                    train_dir, domain_names, indices=fit_indices, **qc_kwargs
+                )
+            else:
+                split = train_val_split if train_val_split is not None else make_train_val_split(
+                    cfg, project_root=project_root
+                )
+                if split.mode == "area":
+                    d_mean, d_var = compute_domain_feature_stats(
+                        train_dir, domain_names, allowed_areas=split.train_areas, **qc_kwargs
+                    )
+                elif split.mode == "random":
+                    d_mean, d_var = compute_domain_feature_stats(
+                        train_dir, domain_names, indices=split.train_indices, **qc_kwargs
+                    )
+                else:
+                    raise ValueError(f"Modalità TrainValSplit non riconosciuta: {split.mode}")
+            scaler = scaler.with_domain_stats(d_mean, d_var)
         return scaler
 
     # ------------------------------------------------------------------

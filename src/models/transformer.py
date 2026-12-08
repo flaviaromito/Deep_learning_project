@@ -1,11 +1,10 @@
 """Modello B (Attention / Transformer): CrossAttentionForecaster ispirato al TFT.
 
-Supera il collo di bottiglia del Modello A (`EncoderDecoderGRU`): nella GRU
-tutta la storia passata (anche quando dura 126 giorni in `ood-s`) deve passare
-attraverso un unico stato nascosto compresso. Qui invece l'**Attention** collega
-direttamente ogni giorno futuro a tutti i giorni della storia passata (in
-particolare ai 3 passaggi clear-sky), indipendentemente da quanti giorni sono
-trascorsi.
+Introduce un inductive bias basato su Attention complementare a `ResidualMLPBaseline`
+e `EncoderDecoderGRU`: a differenza della GRU, in cui tutta la storia passata
+viene compressa in un unico stato nascosto, la **Cross-Attention** collega
+direttamente ogni giorno futuro a tutti i giorni di `history` (in particolare
+ai 3 passaggi clear-sky), indipendentemente da quanti giorni sono trascorsi.
 
 Struttura in 4 passi:
 1. **Ingresso con Gating leggero stile TFT (`_GatedInputBlock`)**:
@@ -28,6 +27,13 @@ Struttura in 4 passi:
    Estrae le rappresentazioni ai giorni `future_target_positions` con
    `gather_time_steps` e produce i 3 quantili ordinati (`q0.1 <= q0.5 <= q0.9`)
    in forma residua rispetto a `last_obs` tramite `MonotonicQuantileHead`.
+
+Compromesso OOD: questa flessibilità offre la capacità più alta in-distribution
+(`val`/`id`), ma su sequenze molto più lunghe rispetto al train (`ood-s` fino a
+126 giorni) l'attenzione dot-product con codifica temporale additiva è più
+sensibile a varianza tra seed e length shift, rendendo il modello
+particolarmente efficace quando combinato in ensemble multi-seed e
+multi-architettura.
 
 Firma conforme al contratto (docs/batch_contract.md):
     preds = model(batch)    # (B, 3, 3, 3) = (batch, step, indice, quantile)

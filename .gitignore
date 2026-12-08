@@ -147,6 +147,7 @@ DATA/
 *.npz
 *.npy
 *.csv
+!docs/figures/**/*.csv
 *.zip
 *.tar.gz
 train_multi_output_clear_sky/

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
 import torch
 
 import main as cli
@@ -22,6 +23,7 @@ from src.models import build_model, infer_num_features
 from src.train import (
     build_optimizer,
     build_scheduler,
+    compute_group_sample_weights,
     load_model_from_checkpoint,
     make_dummy_loaders,
     resolve_device,
@@ -279,6 +281,86 @@ class TestTrain(unittest.TestCase):
         # Verifica che val_loss misuri sempre la sola Pinball Loss pura (senza penalità di coupling).
         pure_val = run_epoch(r_coupled.model, val_loader, PinballLoss(coupling_weight=0.0), torch.device("cpu"))
         self.assertAlmostEqual(r_coupled.best_val_loss, pure_val, places=5)
+
+    def test_compute_group_sample_weights_tempered_and_validated(self) -> None:
+        # Gruppo A: 100 campioni, Gruppo B: 4 campioni.
+        b1 = make_dummy_batch(batch_size=100, num_features=infer_num_features(_cfg()), seed=1)
+        b1["area"] = ["A"] * 100
+        b2 = make_dummy_batch(batch_size=4, num_features=infer_num_features(_cfg()), seed=2)
+        b2["area"] = ["B"] * 4
+        loader = [b1, b2]
+
+        self.assertIsNone(compute_group_sample_weights(loader, group_by="none", power=0.5))
+        self.assertIsNone(compute_group_sample_weights(loader, group_by="area", power=0.0))
+
+        w_05 = compute_group_sample_weights(loader, group_by="area", power=0.5)
+        assert w_05 is not None
+        self.assertAlmostEqual(w_05["B"] / w_05["A"], 5.0, places=6)
+        self.assertAlmostEqual((100 * w_05["A"] + 4 * w_05["B"]) / 104.0, 1.0, places=6)
+
+        w_10 = compute_group_sample_weights(loader, group_by="area", power=1.0)
+        assert w_10 is not None
+        self.assertAlmostEqual(w_10["B"] / w_10["A"], 25.0, places=6)
+        self.assertAlmostEqual(100 * w_10["A"], 4 * w_10["B"], places=5)
+
+        with self.assertRaises(ValueError):
+            compute_group_sample_weights(loader, group_by="invalid", power=0.5)
+        with self.assertRaises(ValueError):
+            compute_group_sample_weights(loader, group_by="area", power=1.5)
+
+    def test_weighted_run_epoch_is_batch_split_invariant_and_val_stays_unweighted(self) -> None:
+        cfg = _cfg(epochs=2, sample_weight_by="area", sample_weight_power=0.5)
+        nf = infer_num_features(cfg)
+        big = make_dummy_batch(12, num_features=nf, seed=7)
+        big["area"] = ["BIG"] * 9 + ["SMALL"] * 3
+        small = [
+            {k: (v[i * 4 : (i + 1) * 4] if isinstance(v, (torch.Tensor, list)) else v) for k, v in big.items()}
+            for i in range(3)
+        ]
+
+        weights = compute_group_sample_weights([big], group_by="area", power=0.5)
+        model = build_model(cfg).eval()
+        criterion = PinballLoss()
+        loss_big = run_epoch(model, [big], criterion, torch.device("cpu"), group_weights=weights, sample_weight_by="area")
+        loss_small = run_epoch(model, small, criterion, torch.device("cpu"), group_weights=weights, sample_weight_by="area")
+        self.assertAlmostEqual(loss_big, loss_small, places=5)
+
+        # End-to-end: train_loss cambia rispetto a none, val_loss resta identica (non pesata).
+        val_b = make_dummy_batch(6, num_features=nf, seed=9)
+        cfg_none = _cfg(epochs=2, sample_weight_by="none", sample_weight_power=0.5)
+        r_none = train(cfg_none, [big], [val_b], save=False, verbose=False)
+        r_w = train(cfg, [big], [val_b], save=False, verbose=False)
+        self.assertNotAlmostEqual(r_none.history[0]["train_loss"], r_w.history[0]["train_loss"])
+        pure_val = run_epoch(r_w.model, [val_b], PinballLoss(), torch.device("cpu"))
+        self.assertAlmostEqual(r_w.best_val_loss, pure_val, places=5)
+
+    def test_checkpoint_persists_domain_stats_from_train_dataset(self) -> None:
+        from types import SimpleNamespace
+        from src.preprocessing import ArcsinhScaler
+
+        cfg = _cfg(epochs=1)
+        train_loader, val_loader = _loaders(cfg)
+        scaler = ArcsinhScaler(
+            np.zeros(21), np.ones(21), np.zeros(3), np.ones(3),
+            domain_mean={"vpd": 0.65}, domain_var={"vpd": 0.25},
+        )
+
+        class _LoaderWrapper:
+            def __init__(self, batches, ds):
+                self._batches = batches
+                self.dataset = ds
+            def __iter__(self):
+                return iter(self._batches)
+            def __len__(self):
+                return len(self._batches)
+
+        wrapper = _LoaderWrapper(train_loader, SimpleNamespace(scaler=scaler))
+        with tempfile.TemporaryDirectory() as tmp:
+            res = train(cfg, wrapper, val_loader, output_dir=tmp, verbose=False)
+            _, ckpt = load_model_from_checkpoint(res.checkpoint_path)
+            self.assertIn("domain_stats", ckpt)
+            self.assertAlmostEqual(ckpt["domain_stats"]["mean"]["vpd"], 0.65)
+            self.assertAlmostEqual(ckpt["domain_stats"]["var"]["vpd"], 0.25)
 
 
 class TestCommandLine(unittest.TestCase):

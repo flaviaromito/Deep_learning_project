@@ -1,8 +1,8 @@
 """Modello A (Ricorrente): Encoder–Decoder GRU per serie temporali irregolari.
 
-Supera il limite principale della baseline MLP (`ResidualMLPBaseline`): invece
-di schiacciare passato e futuro in delle medie, legge le sequenze **giorno per
-giorno**, rispettando:
+Introduce un inductive bias ricorrente complementare a `ResidualMLPBaseline`:
+invece di aggregare passato e futuro in statistiche riassuntive, legge le
+sequenze **giorno per giorno**, rispettando:
 
 1. **L'ordine temporale del meteo**: distingue una pioggia forte al giorno +1
    da una pioggia al giorno +14, integrando la dinamica meteorologica passo
@@ -25,6 +25,11 @@ giorno**, rispettando:
    - Gli stati del Decoder nei 3 giorni target (`future_target_positions`)
      vengono estratti con `gather_time_steps` e passati a `MonotonicQuantileHead`,
      garantendo `q0.1 <= q0.5 <= q0.9` e previsione residua su `last_obs`.
+
+Compromesso OOD: lo stato nascosto ricorrente comprime la storia nel collo di
+bottiglia `dec_h0` e introduce maggiore capacità/varianza rispetto all'MLP (da
+cui `hidden_dim=64`, `dropout=0.25` in `config.yaml`), portando però errori
+parzialmente decorrelati utili nell'ensemble multi-architettura.
 
 Firma conforme al contratto (docs/batch_contract.md):
     preds = model(batch)    # (B, 3, 3, 3) = (batch, step, indice, quantile)

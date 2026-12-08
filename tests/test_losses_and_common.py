@@ -115,6 +115,52 @@ class TestPinballLoss(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_loss({"training": {"loss": "loss_inesistente"}})
 
+    def test_sample_weights_hand_computation_and_validation(self) -> None:
+        # Campione 0 (err=-0.1 -> pinball=0.05) con peso 3.0; campione 1 (err=-0.5 -> pinball=0.25) con peso 1.0.
+        # Media pesata = (3.0 * 0.05 + 1.0 * 0.25) / (3.0 + 1.0) = 0.40 / 4.0 = 0.10.
+        preds = torch.tensor([[[[0.4, 0.4, 0.4]]], [[[0.0, 0.0, 0.0]]]])
+        target = torch.tensor([[[0.5]], [[0.5]]])
+        weights = torch.tensor([3.0, 1.0])
+        torch.testing.assert_close(
+            pinball_loss(preds, target, sample_weights=weights),
+            torch.tensor(0.10),
+        )
+        # Pesi uniformi devono coincidere con sample_weights=None anche con maschera.
+        mask = torch.tensor([[[False]], [[False]]])
+        torch.testing.assert_close(
+            pinball_loss(preds, target, target_mask=mask, sample_weights=torch.tensor([2.5, 2.5])),
+            pinball_loss(preds, target, target_mask=mask),
+        )
+
+        # Validazione input invalidi.
+        with self.assertRaises(ValueError):
+            pinball_loss(preds, target, sample_weights=torch.tensor([1.0]))
+        with self.assertRaises(ValueError):
+            pinball_loss(preds, target, sample_weights=torch.tensor([-1.0, 1.0]))
+        with self.assertRaises(ValueError):
+            pinball_loss(preds, target, sample_weights=torch.tensor([float("nan"), 1.0]))
+
+    def test_pinball_module_with_sample_weights_and_coupling(self) -> None:
+        batch = make_dummy_batch(batch_size=4)
+        preds = torch.randn(4, 3, 3, 3, requires_grad=True)
+        weights = torch.tensor([0.5, 1.0, 1.5, 1.0])
+        crit = PinballLoss(coupling_weight=0.1)
+        loss = crit(
+            preds,
+            batch["target"],
+            batch["target_mask"],
+            last_obs=batch["last_obs"],
+            sample_weights=weights,
+        )
+        expected = pinball_loss(
+            preds, batch["target"], target_mask=batch["target_mask"], sample_weights=weights
+        ) + 0.1 * index_coupling_penalty(
+            preds, batch["last_obs"], batch["target_mask"], sample_weights=weights
+        )
+        torch.testing.assert_close(loss, expected)
+        loss.backward()
+        self.assertTrue(torch.isfinite(preds.grad).all())
+
 
 class TestMonotonicQuantileHead(unittest.TestCase):
     """Forma dell'output, assenza di quantile crossing e previsione residua."""
@@ -387,9 +433,9 @@ class TestClearSkyTrends(unittest.TestCase):
         self.assertTrue(torch.all(trends == 0.0))
 
     def test_explicit_target_col_indices_with_31_features(self) -> None:
-        # Simula F = 31 (21 feature base + 10 domain_features appese in fondo):
+        # Simula F = 31 (es. 21 feature base + 10 colonne extra appese in fondo):
         # le colonne 18..20 contengono i veri indici [NDVI, GNDVI, EVI], mentre
-        # le ultime 3 colonne (28..30, gli slope) contengono valori diversi (77.0).
+        # le ultime 3 colonne (28..30) contengono valori diversi (77.0) per verificare il selettore.
         history = torch.full((1, 16, 31), 77.0)
         h_mask = torch.ones((1, 16, 31), dtype=torch.bool)
         h_pad = torch.zeros((1, 16), dtype=torch.bool)

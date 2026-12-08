@@ -52,14 +52,36 @@ def _check_quantiles(quantiles: Sequence[float]) -> None:
         raise ValueError(f"I quantili devono essere strettamente crescenti, trovati {q}.")
 
 
+def _validate_sample_weights(
+    sample_weights: torch.Tensor,
+    batch_size: int,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Valida e converte i pesi per campione `(B,)` sullo stesso device/dtype delle predizioni."""
+    if not isinstance(sample_weights, torch.Tensor):
+        raise TypeError(f"sample_weights deve essere un torch.Tensor, trovato {type(sample_weights)}.")
+    if sample_weights.ndim != 1 or sample_weights.shape[0] != batch_size:
+        raise ValueError(
+            f"sample_weights deve avere shape ({batch_size},), trovato {tuple(sample_weights.shape)}."
+        )
+    if not torch.isfinite(sample_weights).all():
+        raise ValueError("sample_weights contiene valori non finiti (NaN o Inf).")
+    if (sample_weights < 0.0).any():
+        raise ValueError("sample_weights non può contenere valori negativi.")
+    return sample_weights.to(device=device, dtype=dtype)
+
+
 def pinball_loss(
     preds: torch.Tensor,
     target: torch.Tensor,
     quantiles: torch.Tensor | Sequence[float] = QUANTILES,
     target_mask: torch.Tensor | None = None,
     reduction: str = "mean",
+    sample_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Pinball Loss sui quantili, con esclusione dei target mancanti.
+    """Pinball Loss sui quantili, con esclusione dei target mancanti e pesatura opzionale per campione.
 
     Args:
         preds: predizioni (B, H, C, Q); l'ultimo asse segue l'ordine di `quantiles`.
@@ -69,6 +91,8 @@ def pinball_loss(
         reduction: "mean" = media sugli elementi validi (default, usata in training);
             "sum" = somma sugli elementi validi;
             "none" = tensore (B, H, C, Q) con zeri sulle posizioni mascherate.
+        sample_weights: tensore opzionale (B,) con pesi non negativi per campione
+            (es. pesatura temperata per area per mitigare lo sbilanciamento geografico).
 
     Returns:
         Uno scalare per "mean"/"sum", un tensore (B, H, C, Q) per "none".
@@ -88,6 +112,12 @@ def pinball_loss(
         raise ValueError(
             f"target_mask {tuple(target_mask.shape)} deve avere la stessa shape di target {tuple(target.shape)}."
         )
+
+    weights_4d: torch.Tensor | None = None
+    if sample_weights is not None:
+        weights_4d = _validate_sample_weights(
+            sample_weights, preds.shape[0], device=preds.device, dtype=preds.dtype
+        ).view(-1, 1, 1, 1)
 
     # --- Quantili come tensore sullo stesso device/dtype delle predizioni, shape (Q,).
     if not isinstance(quantiles, torch.Tensor):
@@ -114,13 +144,22 @@ def pinball_loss(
 
     # --- Pinball: tau * e se e >= 0 (sottostima), (tau - 1) * e se e < 0 (sovrastima).
     loss = torch.maximum(quantiles * errors, (quantiles - 1.0) * errors)  # (B, H, C, Q)
+    if weights_4d is not None:
+        loss = loss * weights_4d
 
     if reduction == "none":
         return loss
     if reduction == "sum":
         return loss.sum()
 
-    # reduction == "mean": media solo sugli elementi validi.
+    # reduction == "mean": media (eventualmente pesata) solo sugli elementi validi.
+    if weights_4d is not None:
+        valid_mask = valid if valid is not None else torch.ones_like(loss, dtype=torch.bool)
+        denom = (weights_4d.expand_as(loss) * valid_mask.to(loss.dtype)).sum()
+        if denom.item() <= 0.0:
+            return loss.sum() * 0.0
+        return loss.sum() / denom
+
     n_valid = loss.numel() if valid is None else int(valid.sum().item())
     if n_valid == 0:
         # Nessun target valido nel batch: loss nulla ma ancora collegata al grafo,
@@ -134,6 +173,7 @@ def index_coupling_penalty(
     last_obs: torch.Tensor,
     target_mask: torch.Tensor | None = None,
     median_quantile_idx: int = 1,
+    sample_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Penalità opzionale di coerenza fisica tra le variazioni di NDVI e GNDVI.
 
@@ -152,20 +192,38 @@ def index_coupling_penalty(
             f"last_obs deve avere shape ({preds.shape[0]}, C>=2), trovato {tuple(last_obs.shape)}."
         )
 
+    weights_2d: torch.Tensor | None = None
+    if sample_weights is not None:
+        weights_2d = _validate_sample_weights(
+            sample_weights, preds.shape[0], device=preds.device, dtype=preds.dtype
+        ).unsqueeze(-1)
+
     # Mediana prevista per NDVI (indice 0) e GNDVI (indice 1) rispetto all'ultimo valore osservato.
     delta_ndvi = preds[:, :, 0, median_quantile_idx] - last_obs[:, 0:1]    # (B, H)
     delta_gndvi = preds[:, :, 1, median_quantile_idx] - last_obs[:, 1:2]   # (B, H)
     diff = (delta_ndvi - delta_gndvi).abs()                                # (B, H)
+    if weights_2d is not None:
+        diff = diff * weights_2d
 
     if target_mask is not None:
         # La coppia è valida solo se entrambi i target NDVI e GNDVI sono presenti.
         valid = (~target_mask[:, :, 0]) & (~target_mask[:, :, 1])
         diff = torch.where(valid, diff, torch.zeros_like(diff))
+        if weights_2d is not None:
+            denom = (weights_2d.expand_as(diff) * valid.to(diff.dtype)).sum()
+            if denom.item() <= 0.0:
+                return diff.sum() * 0.0
+            return diff.sum() / denom
         n_valid = int(valid.sum().item())
         if n_valid == 0:
             return diff.sum() * 0.0
         return diff.sum() / n_valid
 
+    if weights_2d is not None:
+        denom = weights_2d.expand_as(diff).sum()
+        if denom.item() <= 0.0:
+            return diff.sum() * 0.0
+        return diff.sum() / denom
     return diff.mean()
 
 
@@ -208,15 +266,27 @@ class PinballLoss(nn.Module):
         target: torch.Tensor,
         target_mask: torch.Tensor | None = None,
         last_obs: torch.Tensor | None = None,
+        sample_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        loss = pinball_loss(preds, target, self.quantiles, target_mask, self.reduction)
+        loss = pinball_loss(
+            preds,
+            target,
+            self.quantiles,
+            target_mask,
+            self.reduction,
+            sample_weights=sample_weights,
+        )
         if self.coupling_weight > 0.0:
             if last_obs is None:
                 raise ValueError(
                     "PinballLoss con coupling_weight > 0 richiede `last_obs` per calcolare ΔNDVI e ΔGNDVI."
                 )
             loss = loss + self.coupling_weight * index_coupling_penalty(
-                preds, last_obs, target_mask, median_quantile_idx=self._median_idx
+                preds,
+                last_obs,
+                target_mask,
+                median_quantile_idx=self._median_idx,
+                sample_weights=sample_weights,
             )
         return loss
 

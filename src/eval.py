@@ -51,8 +51,10 @@ from src.metrics import VIS, metrics as compute_vi_metrics
 DEFAULT_EVAL_SPLITS: tuple[str, ...] = ("id", "ood_s", "ood_t")
 METRICS_FILE = "metrics.json"
 METRICS_CQR_FILE = "metrics_cqr.json"
+METRICS_CQR_DAYS_FILE = "metrics_cqr_days.json"
 PREDICTIONS_FILE_TEMPLATE = "predictions_{split}.npz"
 PREDICTIONS_CQR_FILE_TEMPLATE = "predictions_cqr_{split}.npz"
+PREDICTIONS_CQR_DAYS_FILE_TEMPLATE = "predictions_cqr_days_{split}.npz"
 
 # Metriche riportate nelle tabelle riassuntive (nome chiave in src/metrics.py).
 SUMMARY_METRICS: tuple[str, ...] = (
@@ -666,13 +668,22 @@ def _resolve_eval_config(
     return eval_cfg
 
 
-def _data_cache_key(cfg: Mapping[str, Any], include_forecast_dates: bool) -> str:
+def _data_cache_key(
+    cfg: Mapping[str, Any],
+    include_forecast_dates: bool,
+    domain_stats: Mapping[str, Any] | None = None,
+) -> str:
     """Chiave che identifica i dati prodotti da una configurazione (per riusare i DataLoader)."""
     data_cfg = dict(cfg.get("data") or {})
     raw_val_seed = data_cfg.get("val_split_seed")
     data_cfg["val_split_seed"] = int(raw_val_seed) if raw_val_seed is not None else int(cfg.get("seed", 42))
     return json.dumps(
-        {"data": data_cfg, "preprocessing": cfg.get("preprocessing"), "dates": include_forecast_dates},
+        {
+            "data": data_cfg,
+            "preprocessing": cfg.get("preprocessing"),
+            "dates": include_forecast_dates,
+            "domain_stats": domain_stats,
+        },
         sort_keys=True,
         default=str,
     )
@@ -705,11 +716,16 @@ def _predict_checkpoint_splits(
 
     # Stesso scaler (solo train) e stesso preprocessing usati in addestramento.
     needs_scaler = prep.normalize_features or prep.normalize_targets
-    scaler = ArcsinhScaler.from_config(cfg, project_root=project_root) if needs_scaler else None
+    ckpt_domain_stats = ckpt.get("domain_stats")
+    scaler = (
+        ArcsinhScaler.from_config(cfg, project_root=project_root, domain_stats=ckpt_domain_stats)
+        if needs_scaler
+        else None
+    )
     target_scaler = scaler if prep.normalize_targets else None
 
-    # I DataLoader dipendono solo da dati e preprocessing: li riusiamo tra checkpoint compatibili.
-    key = _data_cache_key(cfg, include_metadata)
+    # I DataLoader dipendono solo da dati, preprocessing e domain_stats: li riusiamo tra checkpoint compatibili.
+    key = _data_cache_key(cfg, include_metadata, domain_stats=ckpt_domain_stats)
     cache = loader_cache.setdefault(key, {}) if loader_cache is not None else {}
     missing = [s for s in ordered_splits if s not in cache]
     if missing:
@@ -945,6 +961,76 @@ def _check_ensemble_alignment(
                 raise ValueError(f"areas incompatibile tra membro 0 e membro {idx} su split '{split}'.")
 
 
+def _prediction_set_days(pred_set: PredictionSet) -> np.ndarray:
+    """Estrae i giorni effettivi da t0 `(N, H)` da un `PredictionSet`."""
+    if pred_set.metadata is not None and np.any(pred_set.metadata.target_days > 0):
+        return np.asarray(pred_set.metadata.target_days, dtype=np.float64)
+    if pred_set.target_delta_t is not None and np.any(pred_set.target_delta_t > 0):
+        return np.asarray(pred_set.target_delta_t, dtype=np.float64)
+    raise ValueError("CQR per fascia di giorni richiede target_days o target_delta_t positivi.")
+
+
+def _calibrate_cqr_predictions(
+    preds_by_split: Mapping[str, np.ndarray],
+    pred_sets: Mapping[str, PredictionSet],
+    needed_splits: Sequence[str],
+    *,
+    quantiles: Sequence[float],
+    cqr_by_days: bool,
+) -> tuple[dict[str, np.ndarray], dict[str, Any], str, str, str, str, str]:
+    """Applica la calibrazione CQR stimata su `val` (per passo o per fascia di giorni)."""
+    val_ps = pred_sets["val"]
+    if not cqr_by_days:
+        offsets = fit_cqr_offsets(
+            preds_by_split["val"], val_ps.target_raw, val_ps.target_mask, quantiles=quantiles
+        )
+        cqr_preds = {sp: apply_cqr_offsets(preds_by_split[sp], offsets) for sp in needed_splits}
+        return (
+            cqr_preds,
+            {"cqr_offsets": offsets},
+            "+cqr",
+            METRICS_CQR_FILE,
+            PREDICTIONS_CQR_FILE_TEMPLATE,
+            "plots_cqr",
+            "CQR stimato su val",
+        )
+
+    from src.cqr_days import DAY_BINS, DAY_CUTOFFS, apply_binned_offsets, fit_binned_offsets
+
+    q = np.asarray(quantiles, dtype=np.float64)
+    if q.size < 2:
+        raise ValueError("Servono almeno 2 quantili per ricavare alpha nella CQR.")
+    alpha = 1.0 - (float(q[-1]) - float(q[0]))
+    days_by_split = {sp: _prediction_set_days(pred_sets[sp]) for sp in needed_splits}
+    offsets = fit_binned_offsets(
+        preds_by_split["val"],
+        val_ps.target_raw,
+        val_ps.target_mask,
+        days_by_split["val"],
+        alpha=alpha,
+        allow_shrink=False,
+    )
+    cqr_preds = {
+        sp: apply_binned_offsets(preds_by_split[sp], days_by_split[sp], offsets)
+        for sp in needed_splits
+    }
+    extra = {
+        "cqr_mode": "by_days",
+        "cqr_day_cutoffs": list(DAY_CUTOFFS),
+        "cqr_day_bins": list(DAY_BINS),
+        "cqr_offsets": offsets,
+    }
+    return (
+        cqr_preds,
+        extra,
+        "+cqr_days",
+        METRICS_CQR_DAYS_FILE,
+        PREDICTIONS_CQR_DAYS_FILE_TEMPLATE,
+        "plots_cqr_days",
+        "CQR per fascia di giorni stimato su val",
+    )
+
+
 def run_evaluation(
     checkpoints: Sequence[str | Path],
     *,
@@ -957,6 +1043,7 @@ def run_evaluation(
     make_plots: bool = True,
     save_preds: bool = False,
     calibrate_cqr: bool = False,
+    cqr_by_days: bool = False,
     ensemble: bool = False,
     ensemble_members: Sequence[str | Path] | None = None,
     ensemble_name: str = "ensemble",
@@ -975,6 +1062,8 @@ def run_evaluation(
     - `save_preds`: salva `predictions_<split>.npz` nella cartella `eval/` di ogni modello;
     - `calibrate_cqr`: stima gli offset CQR sulla sola validazione (`val`) e aggiunge il
       report `<experiment>+cqr` salvando `metrics_cqr.json`;
+    - `cqr_by_days`: attiva `calibrate_cqr` stimando gli offset per fascia di giorni
+      effettivi da `t0` (`<experiment>+cqr_days`, `metrics_cqr_days.json`);
     - `ensemble` / `ensemble_members`: calcola l'ensemble (media dei quantili sulla scala
       originale) dei checkpoint indicati salvandolo in `<summary_dir>/<ensemble_name>/`.
     """
@@ -996,8 +1085,9 @@ def run_evaluation(
             if not p.is_file():
                 raise FileNotFoundError(f"Checkpoint membro ensemble non trovato: {p}")
 
+    do_cqr = bool(calibrate_cqr or cqr_by_days)
     requested_splits = tuple(dict.fromkeys(splits))
-    needed_splits = tuple(dict.fromkeys((*requested_splits, "val"))) if calibrate_cqr else requested_splits
+    needed_splits = tuple(dict.fromkeys((*requested_splits, "val"))) if do_cqr else requested_splits
 
     cfg_file = Path(project_root) / "config.yaml"
     base_cfg = load_config(cfg_file) if cfg_file.is_file() else load_config()
@@ -1017,7 +1107,7 @@ def run_evaluation(
                 loader_cache=loader_cache,
                 project_root=project_root,
                 verbose=verbose,
-                include_metadata=make_plots or save_preds,
+                include_metadata=make_plots or save_preds or cqr_by_days,
                 split_dirs=split_dirs,
                 base_cfg=base_cfg,
             )
@@ -1044,25 +1134,27 @@ def run_evaluation(
             _save_split_predictions(eval_dir, needed_splits, preds_raw, pred_sets, last_obs_raw)
         reports.append(rep)
 
-        if calibrate_cqr:
-            val_ps = pred_sets["val"]
-            offsets = fit_cqr_offsets(
-                preds_raw["val"], val_ps.target_raw, val_ps.target_mask, quantiles=meta["quantiles"]
+        if do_cqr:
+            cqr_preds, extra_cqr, suffix, metrics_name, preds_tpl, _, tag = _calibrate_cqr_predictions(
+                preds_raw,
+                pred_sets,
+                needed_splits,
+                quantiles=meta["quantiles"],
+                cqr_by_days=cqr_by_days,
             )
-            cqr_preds = {sp: apply_cqr_offsets(preds_raw[sp], offsets) for sp in needed_splits}
             if verbose:
-                print(f"  [CQR stimato su val] {meta['experiment']}+cqr")
+                print(f"  [{tag}] {meta['experiment']}{suffix}")
             rep_cqr = _build_report_from_predictions(
                 meta,
                 cqr_preds,
                 pred_sets,
                 requested_splits,
                 last_obs_by_split=naive_map,
-                experiment_name=f"{rep['experiment']}+cqr",
-                extra_fields={"cqr_offsets": offsets},
+                experiment_name=f"{rep['experiment']}{suffix}",
+                extra_fields=extra_cqr,
                 verbose=verbose,
             )
-            write_report(rep_cqr, eval_dir / METRICS_CQR_FILE)
+            write_report(rep_cqr, eval_dir / metrics_name)
             if save_preds:
                 _save_split_predictions(
                     eval_dir,
@@ -1070,7 +1162,7 @@ def run_evaluation(
                     cqr_preds,
                     pred_sets,
                     last_obs_raw,
-                    template=PREDICTIONS_CQR_FILE_TEMPLATE,
+                    template=preds_tpl,
                 )
             reports.append(rep_cqr)
 
@@ -1116,27 +1208,29 @@ def run_evaluation(
             _save_split_predictions(ens_dir, needed_splits, ens_preds, ref_sets, ref_last_obs)
         reports.append(ens_rep)
 
-        if calibrate_cqr:
-            val_ps = ref_sets["val"]
-            ens_offsets = fit_cqr_offsets(
-                ens_preds["val"], val_ps.target_raw, val_ps.target_mask, quantiles=ens_meta["quantiles"]
+        if do_cqr:
+            ens_cqr_preds, extra_cqr, suffix, metrics_name, preds_tpl, plots_subdir, tag = _calibrate_cqr_predictions(
+                ens_preds,
+                ref_sets,
+                needed_splits,
+                quantiles=ens_meta["quantiles"],
+                cqr_by_days=cqr_by_days,
             )
-            ens_cqr_preds = {sp: apply_cqr_offsets(ens_preds[sp], ens_offsets) for sp in needed_splits}
             if verbose:
-                print(f"  [CQR stimato su val] {ensemble_name}+cqr")
-            ens_cqr_plots_dir = ens_dir / "plots_cqr" if make_plots else None
+                print(f"  [{tag}] {ensemble_name}{suffix}")
+            ens_cqr_plots_dir = ens_dir / plots_subdir if make_plots else None
             ens_rep_cqr = _build_report_from_predictions(
                 ens_meta,
                 ens_cqr_preds,
                 ref_sets,
                 requested_splits,
                 last_obs_by_split=ens_naive_map,
-                experiment_name=f"{ensemble_name}+cqr",
-                extra_fields={**ens_extra, "cqr_offsets": ens_offsets},
+                experiment_name=f"{ensemble_name}{suffix}",
+                extra_fields={**ens_extra, **extra_cqr},
                 verbose=verbose,
                 plots_dir=ens_cqr_plots_dir,
             )
-            write_report(ens_rep_cqr, ens_dir / METRICS_CQR_FILE)
+            write_report(ens_rep_cqr, ens_dir / metrics_name)
             if save_preds:
                 _save_split_predictions(
                     ens_dir,
@@ -1144,7 +1238,7 @@ def run_evaluation(
                     ens_cqr_preds,
                     ref_sets,
                     ref_last_obs,
-                    template=PREDICTIONS_CQR_FILE_TEMPLATE,
+                    template=preds_tpl,
                 )
             reports.append(ens_rep_cqr)
 

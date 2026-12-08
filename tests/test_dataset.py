@@ -45,7 +45,11 @@ def _make_dummy_scaler() -> ArcsinhScaler:
     var = np.linspace(0.5, 10.0, N_DEFAULT_FEATURES)
     target_mean = np.array([0.45, 0.50, 0.32])
     target_var = np.array([0.03, 0.015, 0.025])
-    return ArcsinhScaler(mean, var, target_mean, target_var, eps=1e-5)
+    dom_mean = {name: 0.0 for name in DOMAIN_FEATURE_NAMES}
+    dom_var = {name: 1.0 for name in DOMAIN_FEATURE_NAMES}
+    return ArcsinhScaler(
+        mean, var, target_mean, target_var, eps=1e-5, domain_mean=dom_mean, domain_var=dom_var
+    )
 
 
 def _write_synthetic_area(
@@ -395,12 +399,11 @@ class TestSyntheticDatasetAndCollate(unittest.TestCase):
                 self.assertTrue(s0["history_mask"][1, feat_map[ch]].item())
                 self.assertEqual(s0["history"][1, feat_map[ch]].item(), 0.0)
 
-            # All'ultimo giorno clear-sky t0 (lh - 1 = 11), sia ci_green sia le 3 slope sono osservate e finite
-            for ch in DOMAIN_CHLOROPHYLL_FEATURES:
-                self.assertFalse(s0["history_mask"][11, feat_map[ch]].item())
-            # Al primo giorno clear-sky t_-2 (0), ci_green è osservata ma le slope non hanno precedente -> mascherate
-            self.assertFalse(s0["history_mask"][0, feat_map["ci_green_clear_sky"]].item())
-            self.assertTrue(s0["history_mask"][0, feat_map["gndvi_slope_clear_sky"]].item())
+            # All'ultimo giorno clear-sky t0 (lh - 1 = 11) e al primo t_-2 (0), le 2 feature bio-ottiche istantanee sono osservate
+            self.assertEqual(len(DOMAIN_FEATURE_NAMES), 7)
+            for day in (0, 11):
+                for ch in DOMAIN_CHLOROPHYLL_FEATURES:
+                    self.assertFalse(s0["history_mask"][day, feat_map[ch]].item())
 
             # In future: 100% mascherate sia le feature clorofilla sia (con use_future_meteo=False) quelle meteo/nubi di dominio
             for ch in DOMAIN_CHLOROPHYLL_FEATURES + DOMAIN_METEO_CLOUD_FEATURES:

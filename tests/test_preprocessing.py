@@ -19,8 +19,6 @@ from src.contract import (
     N_TARGETS,
 )
 from src.preprocessing import (
-    TRAIN_DOMAIN_FEATURE_MEAN,
-    TRAIN_DOMAIN_FEATURE_VAR,
     TRAIN_WIND_POSITIVE_MEAN,
     TRAIN_WIND_POSITIVE_VAR,
     ArcsinhScaler,
@@ -42,7 +40,11 @@ def _make_dummy_scaler() -> ArcsinhScaler:
     var = np.linspace(0.5, 25.0, N_DEFAULT_FEATURES)
     target_mean = np.array([0.45, 0.50, 0.32])
     target_var = np.array([0.03, 0.015, 0.025])
-    return ArcsinhScaler(mean, var, target_mean, target_var, eps=1e-5)
+    dom_mean = {name: 0.0 for name in DOMAIN_FEATURE_NAMES}
+    dom_var = {name: 1.0 for name in DOMAIN_FEATURE_NAMES}
+    return ArcsinhScaler(
+        mean, var, target_mean, target_var, eps=1e-5, domain_mean=dom_mean, domain_var=dom_var
+    )
 
 
 class TestArcsinhScaler(unittest.TestCase):
@@ -170,13 +172,40 @@ class TestArcsinhScaler(unittest.TestCase):
         valid = ~np.isnan(x_dom)
         np.testing.assert_allclose(x_rec[valid], x_dom[valid], rtol=1e-5, atol=1e-5)
 
+        # Senza domain_mean/domain_var espliciti lo scaler non espone statistiche hardcoded.
+        bare_scaler = ArcsinhScaler(
+            scaler.mean, scaler.var, scaler.target_mean, scaler.target_var, eps=1e-5
+        )
+        self.assertIsNone(bare_scaler.domain_stats_dict())
+        with self.assertRaises(ValueError):
+            bare_scaler.transform_domain_features(x_dom, DOMAIN_FEATURE_NAMES)
+
         cfg = load_config()
         train_dir = PROJECT_ROOT / cfg["data"]["root"] / cfg["data"]["splits"]["train"]
         if train_dir.is_dir():
-            mean_calc, var_calc = compute_domain_feature_stats(train_dir, DOMAIN_FEATURE_NAMES)
+            split = make_train_val_split(cfg)
+            prep = cfg.get("preprocessing") or {}
+            scaler_cfg = ArcsinhScaler.from_config(cfg, train_val_split=split)
+            mean_train, var_train = compute_domain_feature_stats(
+                train_dir,
+                DOMAIN_FEATURE_NAMES,
+                allowed_areas=split.train_areas,
+                mask_wind_zeros=bool(prep.get("mask_wind_zeros", False)),
+                clean_history_weather=bool(prep.get("clean_history_weather", False)),
+                weather_temp_tolerance=float(prep.get("weather_temp_tolerance", 1.0)),
+                weather_temp_policy=str(prep.get("weather_temp_policy", "mask_triplet")),
+            )
+            mean_all84, _ = compute_domain_feature_stats(train_dir, DOMAIN_FEATURE_NAMES)
             for name in DOMAIN_FEATURE_NAMES:
-                self.assertAlmostEqual(mean_calc[name], TRAIN_DOMAIN_FEATURE_MEAN[name], places=6)
-                self.assertAlmostEqual(var_calc[name], TRAIN_DOMAIN_FEATURE_VAR[name], places=6)
+                self.assertAlmostEqual(scaler_cfg.domain_mean[name], mean_train[name], places=8)
+                self.assertAlmostEqual(scaler_cfg.domain_var[name], var_train[name], places=8)
+            # Verifica zero leakage: le statistiche train-only (20 aree) differiscono da quelle su tutte le 84 aree.
+            self.assertNotAlmostEqual(scaler_cfg.domain_mean["vpd"], mean_all84["vpd"], places=3)
+
+            # Verifica supporto `indices` in compute_domain_feature_stats.
+            m_idx, _ = compute_domain_feature_stats(train_dir, ("vpd",), indices=[0, 1, 2])
+            self.assertIn("vpd", m_idx)
+            self.assertTrue(np.isfinite(m_idx["vpd"]))
 
     def test_wind_zero_mask_and_domain_formulas_without_cross_window_leakage(self) -> None:
         # Costruiamo 2 finestre concatenate (lunghezza 4 + lunghezza 4 = 8 righe)
@@ -222,22 +251,18 @@ class TestArcsinhScaler(unittest.TestCase):
         self.assertAlmostEqual(float(dom_h[0, idx["heat_stress"]]), 4.0, places=5)
         self.assertAlmostEqual(float(dom_h[0, idx["diurnal_temp_range"]]), 19.0, places=5)
         self.assertAlmostEqual(float(dom_h[0, idx["cloud_cover_total"]]), 10.0, places=5)
-        # CI_green(0.50) = 2*0.50 / (1 - 0.50) = 2.0
+        # CI_green(0.50) = 2*0.50 / (1 - 0.50) = 2.0; Green/Red = ((1-0.5)/(1+0.5))*((1+0.4)/(1-0.4)) = 7/9
         self.assertAlmostEqual(float(dom_h[0, idx["ci_green_clear_sky"]]), 2.0, places=5)
+        self.assertAlmostEqual(float(dom_h[0, idx["green_red_ratio_clear_sky"]]), 7.0 / 9.0, places=5)
 
         # Nessuna interpolazione sulle righe nuvolose (1, 2, 5, 6)
         for r in (1, 2, 5, 6):
             for ch in DOMAIN_CHLOROPHYLL_FEATURES:
                 self.assertTrue(dmsk_h[r, idx[ch]])
 
-        # Nessun leakage tra finestra 1 (riga 3: NDVI=0.70) e finestra 2 (riga 4: prima obs della finestra 2!)
-        self.assertTrue(dmsk_h[0, idx["ndvi_slope_clear_sky"]])
-        self.assertTrue(dmsk_h[4, idx["ndvi_slope_clear_sky"]])
-        # Invece riga 3 ha slope = (0.70 - 0.40) / 3 = 0.10 e riga 7 ha slope = (0.50 - 0.20) / 3 = 0.10
-        self.assertFalse(dmsk_h[3, idx["ndvi_slope_clear_sky"]])
-        self.assertAlmostEqual(float(dom_h[3, idx["ndvi_slope_clear_sky"]]), 0.10, places=6)
-        self.assertFalse(dmsk_h[7, idx["ndvi_slope_clear_sky"]])
-        self.assertAlmostEqual(float(dom_h[7, idx["ndvi_slope_clear_sky"]]), 0.10, places=6)
+        # Le slope clear-sky non sono più duplicate in domain_features (vivono in extract_clear_sky_trends)
+        with self.assertRaises(ValueError):
+            compute_domain_features(raw, mask, offsets, ("ndvi_slope_clear_sky",), is_future=False)
 
         # In future tutte le feature della clorofilla devono essere 100% mascherate
         _, dmsk_f = compute_domain_features(raw, mask, offsets, DOMAIN_FEATURE_NAMES, is_future=True)

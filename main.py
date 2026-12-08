@@ -52,6 +52,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--no-plots", action="store_true", help="salta i grafici e le metriche per clima e stagione")
     ev.add_argument("--save-preds", action="store_true", help="salva predizioni e metadati in <run>/eval/predictions_<split>.npz")
     ev.add_argument("--calibrate-cqr", action="store_true", help="aggiunge la calibrazione post-hoc CQR stimata solo su val (<exp>+cqr)")
+    ev.add_argument(
+        "--cqr-by-days",
+        action="store_true",
+        help="calibra CQR per fascia di giorni effettivi da t0 (attiva --calibrate-cqr; vedi docs/cqr_days.md)",
+    )
     ev.add_argument("--ensemble", action="store_true", help="calcola anche l'ensemble (media dei quantili) dei checkpoint")
     ev.add_argument("--ensemble-members", nargs="+", type=Path, default=None, help="sottoinsieme esplicito di checkpoint da combinare nell'ensemble (attiva --ensemble)")
     ev.add_argument("--ensemble-name", default="ensemble", help="nome dell'esperimento ensemble nei report (default: ensemble)")
@@ -111,6 +116,7 @@ def _run_eval(args: argparse.Namespace) -> int:
         make_plots=not args.no_plots,
         save_preds=args.save_preds,
         calibrate_cqr=args.calibrate_cqr,
+        cqr_by_days=args.cqr_by_days,
         ensemble=args.ensemble,
         ensemble_members=args.ensemble_members,
         ensemble_name=args.ensemble_name,

@@ -44,8 +44,11 @@ from src.contract import (
     TARGET_NAMES,
 )
 from src.preprocessing import (
+    WEATHER_TEMP_POLICIES,
     ArcsinhScaler,
     TrainValSplit,
+    apply_future_weather_clip,
+    apply_history_weather_qc,
     apply_wind_zero_mask,
     compute_domain_features,
     make_train_val_split,
@@ -77,6 +80,10 @@ class PreprocessingConfig:
     drop_features: tuple[str, ...] = ()
     add_delta_t: bool = True
     mask_wind_zeros: bool = False
+    clean_history_weather: bool = False
+    weather_temp_tolerance: float = 1.0
+    weather_temp_policy: str = "mask_triplet"
+    clip_future_weather: bool = False
     domain_features: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -117,6 +124,14 @@ class PreprocessingConfig:
             raise ValueError(
                 f"Duplicati non ammessi in preprocessing.domain_features: {list(self.domain_features)}."
             )
+        if not np.isfinite(self.weather_temp_tolerance) or self.weather_temp_tolerance < 0.0:
+            raise ValueError(
+                f"preprocessing.weather_temp_tolerance deve essere finito e >= 0, trovato {self.weather_temp_tolerance}."
+            )
+        if self.weather_temp_policy not in WEATHER_TEMP_POLICIES:
+            raise ValueError(
+                f"preprocessing.weather_temp_policy non valido: '{self.weather_temp_policy}'. Validi: {WEATHER_TEMP_POLICIES}."
+            )
 
     @classmethod
     def from_config(cls, cfg: Mapping[str, Any] | None = None) -> "PreprocessingConfig":
@@ -138,6 +153,10 @@ class PreprocessingConfig:
             drop_features=tuple(str(f) for f in drop_raw),
             add_delta_t=bool(prep.get("add_delta_t", True)),
             mask_wind_zeros=bool(prep.get("mask_wind_zeros", False)),
+            clean_history_weather=bool(prep.get("clean_history_weather", False)),
+            weather_temp_tolerance=float(prep.get("weather_temp_tolerance", 1.0)),
+            weather_temp_policy=str(prep.get("weather_temp_policy", "mask_triplet")),
+            clip_future_weather=bool(prep.get("clip_future_weather", False)),
             domain_features=tuple(str(f) for f in domain_raw),
         )
 
@@ -440,6 +459,19 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                 if self.preprocessing.mask_wind_zeros:
                     h_raw_cat, hm_raw_cat = apply_wind_zero_mask(h_raw_cat, hm_raw_cat)
                     f_raw_cat, fm_raw_cat = apply_wind_zero_mask(f_raw_cat, fm_raw_cat)
+
+                # Controllo di coerenza fisica sulle covariate meteo storiche (E-OBS)
+                if self.preprocessing.clean_history_weather:
+                    h_raw_cat, hm_raw_cat = apply_history_weather_qc(
+                        h_raw_cat,
+                        hm_raw_cat,
+                        temp_tolerance=self.preprocessing.weather_temp_tolerance,
+                        temp_policy=self.preprocessing.weather_temp_policy,
+                    )
+
+                # Clipping fisico opzionale del rumore additivo su meteo futuro
+                if self.preprocessing.clip_future_weather:
+                    f_raw_cat, fm_raw_cat = apply_future_weather_clip(f_raw_cat, fm_raw_cat)
 
                 # Calcolo feature di dominio sulle unità fisiche grezze PRIMA di drop_features e scaling
                 if domain_names:
@@ -797,12 +829,17 @@ def build_dataset(
         cfg = load_config()
 
     prep = PreprocessingConfig.from_config(cfg)
-    if scaler is None and (prep.normalize_features or prep.normalize_targets):
-        scaler = ArcsinhScaler.from_config(cfg, project_root=project_root)
-
     data_cfg = cfg["data"]
     data_root = Path(project_root) / data_cfg["root"]
     splits_cfg = data_cfg["splits"]
+
+    if split_name in ("train", "val") and train_val_split is None:
+        train_val_split = make_train_val_split(cfg, project_root=project_root)
+
+    if scaler is None and (prep.normalize_features or prep.normalize_targets):
+        scaler = ArcsinhScaler.from_config(
+            cfg, project_root=project_root, train_val_split=train_val_split
+        )
 
     if split_name in ("train", "val"):
         split_dir = data_root / splits_cfg["train"]
@@ -882,11 +919,16 @@ def build_dataloaders(
         cfg = load_config()
 
     prep = PreprocessingConfig.from_config(cfg)
-    if scaler is None and (prep.normalize_features or prep.normalize_targets):
-        scaler = ArcsinhScaler.from_config(cfg, project_root=project_root)
-
-    if train_val_split is None and any(s in ("train", "val") for s in splits):
+    if train_val_split is None and (
+        any(s in ("train", "val") for s in splits)
+        or (scaler is None and prep.normalize_features and bool(prep.domain_features))
+    ):
         train_val_split = make_train_val_split(cfg, project_root=project_root)
+
+    if scaler is None and (prep.normalize_features or prep.normalize_targets):
+        scaler = ArcsinhScaler.from_config(
+            cfg, project_root=project_root, train_val_split=train_val_split
+        )
 
     eff_batch_size = int(batch_size if batch_size is not None else cfg["training"]["batch_size"])
     eff_num_workers = int(num_workers if num_workers is not None else cfg["data"].get("num_workers", 0))
