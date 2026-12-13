@@ -188,7 +188,7 @@ loss = pinball[valid.expand_as(pinball)].mean()
 
 ---
 
-## 6. Validazione Automatica e Dummy Batch per il Team
+## 6. Validazione Automatica e Dummy Batch
 
 Il modulo [`src/contract.py`](../src/contract.py) mette a disposizione tre funzioni pronte all'uso:
 

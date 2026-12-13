@@ -4,6 +4,8 @@ Questo documento raccoglie l'analisi ablativa sistematica eseguita dopo l'alline
 
 L'obiettivo è misurare il contributo marginale di ciascuna scelta progettuale — covariate future, feature biofisiche di dominio, codifica temporale continua `Δt`, rimozione di `wind`, formulazione residuale, regolarizzazione di accoppiamento fisico `NDVI–GNDVI`, gating GLU nel Transformer, calibrazione post-hoc CQR e aggregazione multi-architettura/multi-seed — sugli stessi quattro split (`val`, `id`, `ood_s`, `ood_t`).
 
+> **Nota metodologica:** lo studio ablativo serve a **scomporre ex-post** il contributo marginale di ciascuna scelta progettuale, non a selezionare configurazioni sui test split (`id`, `ood_s`, `ood_t`). Le decisioni sulla configurazione finale restano vincolate alla sola validazione interna `val` (e alla verifica secondaria spazio-temporale interna al `train`, §2.6).
+
 ---
 
 ## 1. Setup sperimentale
