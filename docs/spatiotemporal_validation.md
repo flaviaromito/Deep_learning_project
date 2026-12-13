@@ -51,16 +51,16 @@ L'audit indipendente ([`leakage_audit.json`](figures/spatiotemporal/leakage_audi
 
 Tutti i modelli (`seed: 42`, configurazione unificata `F = 27`, `drop_features: [wind]`, `7` feature di dominio, `clean_history_weather: true`, `sample_weight_by: area / 0.5`) sono stati addestrati esclusivamente su `fitting` (`24.567` finestre) con early stopping su `val_spatial` (`5.750` finestre), senza mai toccare `val_temporal` né `val_combined` in training o calibrazione. Le varianti `+cqr` stimano gli offset conformi **solo su `val_spatial`**.
 
-Valori completi da [`spatiotemporal_metrics.csv`](figures/spatiotemporal/spatiotemporal_metrics.csv) (metriche ufficiali [`src/metrics.py`](../src/metrics.py) sulla scala originale):
+Valori completi da [`spatiotemporal_metrics.csv`](figures/spatiotemporal/spatiotemporal_metrics.csv) e [`spatiotemporal_metrics.json`](figures/spatiotemporal/spatiotemporal_metrics.json) (metriche ufficiali [`src/metrics.py`](../src/metrics.py) sulla scala originale):
 
 | Modello | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |
 |---|---|---|---|---|---|---|---|---|
 | `persistence_seed42` | `val_spatial` | 0.1052 | 0.0646 | 0.1500 | 1.000 | 0.0323 | 0.0517 | 0.000 |
 | `persistence_seed42` | `val_temporal` | 0.0869 | 0.0527 | 0.1315 | 1.000 | 0.0264 | 0.0422 | 0.000 |
 | `persistence_seed42` | `val_combined` | 0.0789 | 0.0454 | 0.1200 | 1.000 | 0.0227 | 0.0363 | 0.000 |
-| `probabilistic_persistence_seed42` | `val_spatial` | 0.1049 | 0.0642 | 0.1490 | 0.993 | 0.0231 | 0.0406 | 0.789 |
-| `probabilistic_persistence_seed42` | `val_temporal` | 0.0865 | 0.0522 | 0.1302 | 0.991 | 0.0195 | 0.0339 | 0.829 |
-| `probabilistic_persistence_seed42` | `val_combined` | 0.0788 | 0.0452 | 0.1196 | 0.996 | 0.0172 | 0.0297 | 0.868 |
+| `probabilistic_persistence_seed42` | `val_spatial` | 0.1047 | 0.0639 | 0.1483 | 0.989 | 0.0230 | 0.0404 | 0.789 |
+| `probabilistic_persistence_seed42` | `val_temporal` | 0.0863 | 0.0520 | 0.1297 | 0.986 | 0.0194 | 0.0337 | 0.830 |
+| `probabilistic_persistence_seed42` | `val_combined` | 0.0788 | 0.0453 | 0.1197 | 0.997 | 0.0172 | 0.0297 | 0.868 |
 | `residual_mlp_seed42` | `val_spatial` | 0.0743 | 0.0463 | 0.1079 | 0.714 | 0.0154 | 0.0277 | 0.753 |
 | `residual_mlp_seed42` | `val_temporal` | 0.0702 | 0.0449 | 0.1122 | 0.849 | 0.0152 | 0.0272 | 0.723 |
 | `residual_mlp_seed42` | `val_combined` | 0.0580 | 0.0360 | 0.0952 | 0.791 | 0.0120 | 0.0216 | 0.725 |
@@ -93,7 +93,7 @@ Valori completi da [`spatiotemporal_metrics.csv`](figures/spatiotemporal/spatiot
 | **`ens_multiarch_st+cqr`** *(4 arch.)* | **`val_combined`** | **0.0569** | **0.0343** | **0.0909** | **0.754** | **0.0113** | **0.0204** | **0.804** |
 
 **Osservazioni chiave:**
-- **Generalizzazione confermata su tutte e tre le viste interne**: `ens_multiarch_st+cqr` (4 architetture: MLP + GRU + Transformer + GBDT) riduce la MASE del **31,0%** su `val_spatial` (`0.690`), del **18,4%** su `val_temporal` (`0.816`) e del **24,6%** su `val_combined` (`0.754`), migliorando il CRPS rispetto a `probabilistic_persistence` del **31,3–34,7%** (`0.0265`, `0.0258`, `0.0204`) con copertura 80% ben calibrata (`80,1%` / `78,6%` / `80,4%`) e `crossing_rate = 0.000`.
+- **Generalizzazione confermata su tutte e tre le viste interne**: `ens_multiarch_st+cqr` (4 architetture: MLP + GRU + Transformer + GBDT) riduce la MASE del **31,0%** su `val_spatial` (`0.690`), del **18,4%** su `val_temporal` (`0.816`) e del **24,6%** su `val_combined` (`0.754`), migliorando il CRPS rispetto a `probabilistic_persistence` del **23,6–34,4%** (`0.0265`, `0.0258`, `0.0204`) con copertura 80% ben calibrata (`80,1%` / `78,6%` / `80,4%`) e `crossing_rate = 0.000`.
 - **Complementarità tra 4 paradigmi sotto regime ridotto**: con sole `24.567` finestre di `fitting`, `transformer_seed42` è il migliore singolo su `val_spatial` (`MASE 0.707`), `gru_encdec_seed42` è forte su `val_temporal`/`val_combined` (`0.841` / `0.772`), mentre **`gbdt_seed42` domina lo shift temporale puro e combinato** (`0.820` su `val_temporal`, `0.770` su `val_combined`, pur restando dietro su `val_spatial` `0.723`). Combinare le 4 famiglie (`ens_multiarch_st+cqr`) supera ogni singolo modello e l'ensemble a 3 architetture (`0.692 / 0.829 / 0.764`) su **tutte e tre le viste**.
 
 ---

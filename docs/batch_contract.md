@@ -30,7 +30,7 @@ La specifica è implementata e validata automaticamente in [`src/contract.py`](.
    - `future_noise` non viene **mai** inserito nel `batch` né sottratto a `future`.
    - Le colonne dei 3 indici vegetativi (`target_history_avg_*`) in `future` sono sempre mascherate (`future_mask[..., target_cols] = True`) e poste a `0.0`.
    - `climate` non deve **mai** essere usato come feature di input del modello (100% `"unknown"` su `ood_s`): è esposto nel `batch` solo per diagnostica e analisi errori.
-5. **Contiguità temporale giornaliera (verificata su tutti i 140.122 campioni)**:
+5. **Contiguità temporale giornaliera (verificata su tutti i 90.721 campioni del protocollo ufficiale a 31 aree di train)**:
    - `history` è una serie giornaliera contigua di lunghezza $L_h$ che termina al giorno $t_0$ (`Δt = 0`), con le 3 acquisizioni *clear-sky* sempre presenti (prima al giorno `0`, terza al giorno $L_h - 1$).
    - `future` è una serie giornaliera contigua di lunghezza $L_f$ che inizia a $t_0 + 1$ (`Δt = +1 .. +L_f`).
    - `future_target_positions` sono indici `0`-based in `future` (con l'ultimo sempre pari a $L_f - 1$), quindi l'orizzonte in giorni rispetto a $t_0$ è esattamente `future_target_positions + 1`.
@@ -132,8 +132,6 @@ preds = model(batch)
      idx = batch["future_target_positions"].unsqueeze(-1).expand(-1, -1, dec_out.size(-1))
      target_repr = dec_out.gather(dim=1, index=idx)  # (B, 3, D)
      ```
-4. **Modelli Single-Sequence (Encoder-only Transformer / BiGRU / TCN)**:
-   - Usare direttamente `src.contract.concat_history_future(batch)`, che concatena i passi validi di `history` e `future` **senza padding interno** restituendo `seq`, `mask`, `padding_mask`, `delta_t`, `is_future`, `seq_len` e `target_positions` (già traslati di `history_len` per fare `torch.gather` direttamente su `seq`).
 
 ---
 
@@ -179,7 +177,7 @@ loss = pinball[valid.expand_as(pinball)].mean()
 | `use_future_meteo` | `true` | Se `false`, maschera (`True`) e azzera (`0.0`) tutte le colonne meteo e nuvole (sia le 11 grezze sia `DOMAIN_METEO_CLOUD_FEATURES`) in `future`, mantenendo le feature temporali/Fourier e `future_delta_t`. |
 | `drop_features` | `[wind]` | Rimuove le colonne grezze elencate per nome da `history`/`history_mask` e `future`/`future_mask` (riducendo `F`). Default `[wind]` promosso dopo validazione multi-seed su `val`; impostare `[]` per mantenere tutte le 21 feature grezze. `last_obs` e le feature di dominio vengono sempre estratti/calcolati prima della rimozione. |
 | `add_delta_t` | `true` | Popola `history_delta_t`, `future_delta_t`, `target_delta_t` (se `false`, i tensori restano comunque presenti ma riempiti con `0.0` per non rompere il contratto delle chiavi). |
-| `mask_wind_zeros` | `false` | Marca `wind == 0.0` come mancante (`mask = True`, valore riempito con `nan_fill_value`) e usa le statistiche `(mean, var)` del solo vento positivo (`wind > 0.0`) sul `train`. Default `false` perché `wind` è già rimossa in `drop_features`; impostabile a `true` se si riattiva `wind` con `drop_features: []`. |
+| `mask_wind_zeros` | `false` | *(Opzione legacy)* Marca `wind == 0.0` come mancante (`mask = True`, valore riempito con `nan_fill_value`) usando statistiche `(TRAIN_WIND_POSITIVE_MEAN, TRAIN_WIND_POSITIVE_VAR)` del solo `wind > 0.0` precalcolate sulle 84 aree di train. Default `false` perché `wind` è rimossa in `drop_features: [wind]`. |
 | `clean_history_weather` | `true` | Se `true`, esegue il QC fisico sulle covariate E-OBS storiche (`wind`/`solar_irradiance`/`rainfall < 0`, `humidity` fuori `[0, 100]`, `pressure <= 0`, inversioni termiche) **prima** delle feature di dominio e dello scaling, marcando le anomalie come mancanti (`mask = True`, `NaN`). |
 | `weather_temp_tolerance` | `1.0` | Tolleranza in `°C` per segnalare inversioni nella terna `(min_temperature, avg_temperature, max_temperature)` quando `clean_history_weather: true`. |
 | `weather_temp_policy` | `mask_triplet` | Politica per le inversioni termiche storiche: `mask_triplet` invalida i membri validi della terna nella riga; `ignore` disattiva il controllo termico mantenendo i controlli scalari. |

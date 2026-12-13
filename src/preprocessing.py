@@ -55,11 +55,11 @@ _COL_EVI = FEATURE_NAMES.index("target_history_avg_EVI_clear_sky")
 
 WEATHER_TEMP_POLICIES: tuple[str, ...] = ("mask_triplet", "ignore")
 
-# Statistiche (media e varianza) del solo vento positivo (`wind > 0.0`) sulle osservazioni
-# storiche valide di `DATA/train_multi_output_clear_sky` (escludendo gli zeri anomali
-# delle 32/84 aree con stazioni E-OBS mancanti). Usate da `ArcsinhScaler.from_config`
-# quando `preprocessing.mask_wind_zeros: true`, così il vento valido resta centrato su 0.0
-# invece di essere spostato verso l'alto dalle statistiche di `scaler.json` (stimate con il 52.3% di zeri).
+# Opzione legacy (disattivata nel default `config.yaml`, dove `wind` è esclusa in
+# `drop_features: [wind]`): statistiche (media e varianza) del solo vento positivo
+# (`wind > 0.0`) precalcolate su tutte le 84 aree storiche di `DATA/train_multi_output_clear_sky`
+# (escludendo gli zeri anomali delle 32/84 aree con stazioni E-OBS mancanti). Usate da
+# `ArcsinhScaler.from_config` solo se si riattiva `preprocessing.mask_wind_zeros: true`.
 TRAIN_WIND_POSITIVE_MEAN: float = 2.540522890859
 TRAIN_WIND_POSITIVE_VAR: float = 1.153604064830
 
@@ -73,12 +73,12 @@ def apply_wind_zero_mask(
     values: np.ndarray,
     masks: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Marca `wind == 0.0` come dato mancante (`mask = True`, valore `NaN`).
+    """Funzione legacy: marca `wind == 0.0` come dato mancante (`mask = True`, valore `NaN`).
 
-    Motivazione (Domain EDA sul solo `train`, `docs/domain_eda.md` sez. 5.2): già dentro
-    lo split `train` 32 aree su 84 presentano `wind == 0.0` in >95% dei giorni (contro
-    valori fisiologici positivi nelle altre 52 aree), identificando stazioni anemometriche
-    E-OBS mancanti codificate con `0.0` anziché `NaN`.
+    Mantenuta per sola retrocompatibilità quando `preprocessing.mask_wind_zeros: true`
+    (disattivata di default perché `wind` viene rimossa in `drop_features: [wind]`).
+    Motivazione (Domain EDA, `docs/domain_eda.md`): molte aree presentano `wind == 0.0` in
+    >95% dei giorni (stazioni anemometriche E-OBS mancanti codificate con `0.0`).
     """
     out_val = values.copy()
     out_mask = masks.copy()
@@ -184,7 +184,6 @@ def apply_future_weather_clip(
 def compute_domain_features(
     raw_values: np.ndarray,
     raw_masks: np.ndarray,
-    window_offsets: np.ndarray | None = None,
     domain_names: Sequence[str] = DOMAIN_FEATURE_NAMES,
     *,
     is_future: bool = False,
@@ -202,14 +201,12 @@ def compute_domain_features(
     Args:
         raw_values: array `(N_rows, 21)` sulle unità fisiche grezze (prima dello scaler e di `drop_features`).
         raw_masks: array bool `(N_rows, 21)` (`True` = mancante).
-        window_offsets: opzionale (mantenuto per retrocompatibilità API; non utilizzato).
         domain_names: sequenza ordinata di nomi da `DOMAIN_FEATURE_NAMES`.
         is_future: `True` per la sequenza `future`, `False` per `history`.
 
     Returns:
         `(dom_values, dom_masks)` di shape `(N_rows, len(domain_names))`, rispettivamente `float32` e `bool`.
     """
-    _ = window_offsets
     n_rows = int(raw_values.shape[0])
     k = len(domain_names)
     if k == 0:
@@ -390,10 +387,6 @@ def compute_domain_feature_stats(
                 h_sel = h_arr
                 hm_sel = hm_arr
 
-            n_sel = len(h_sel)
-            h_lens = np.array([h_sel[i].shape[0] for i in range(n_sel)], dtype=np.int64)
-            offsets = np.zeros(n_sel + 1, dtype=np.int64)
-            np.cumsum(h_lens, out=offsets[1:])
             h_cat = np.concatenate(list(h_sel), axis=0).astype(np.float32, copy=False)
             hm_cat = np.concatenate(list(hm_sel), axis=0).astype(bool, copy=False) | ~np.isfinite(h_cat)
 
@@ -408,7 +401,7 @@ def compute_domain_feature_stats(
                 )
 
             dom_val, dom_msk = compute_domain_features(
-                h_cat, hm_cat, offsets, domain_names, is_future=False
+                h_cat, hm_cat, domain_names, is_future=False
             )
             for j in range(k):
                 valid = ~dom_msk[:, j] & np.isfinite(dom_val[:, j])

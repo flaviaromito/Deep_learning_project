@@ -196,7 +196,7 @@
         "t_max": 28.0
       }
     ],
-    "csv_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/docs/figures/weather_qc/weather_qc_train_crop60.csv"
+    "csv_path": "docs/figures/weather_qc/weather_qc_train_crop60.csv"
   },
   "all84": {
     "n_areas": 84,
@@ -498,6 +498,6 @@
         "t_max": 15.0
       }
     ],
-    "csv_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/docs/figures/weather_qc/weather_qc_train_all84.csv"
+    "csv_path": "docs/figures/weather_qc/weather_qc_train_all84.csv"
   }
 }

@@ -485,7 +485,7 @@ class QuantileGBDTModel(nn.Module):
         return self
 
     def export_extra_state(self) -> torch.Tensor | None:
-        """Serializza gli estimatori scikit-learn in un tensore `torch.uint8` compresso (`weights_only=True` safe)."""
+        """Serializza gli estimatori scikit-learn (pickle+zlib) in un tensore `torch.uint8` compatibile con `torch.load(..., weights_only=True)`."""
         if not bool(self.fitted.item()) or not self._estimators:
             return None
         raw = zlib.compress(

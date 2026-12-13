@@ -45,6 +45,7 @@ from src.models.common import (
     extract_clear_sky_trends,
     gather_time_steps,
     step_feature_dim,
+    weighted_quantiles,
 )
 
 
@@ -288,7 +289,7 @@ class LinearWeatherBaseline(nn.Module):
                     reg_small.fit(x_v_norm, y_v, sample_weight=w_v)
                     res_oof = y_v - reg_small.predict(x_v_norm)
 
-                q_off = np.sort(np.quantile(res_oof, self.quantiles)).astype(np.float32)
+                q_off = np.sort(weighted_quantiles(res_oof, self.quantiles, weights=w_v)).astype(np.float32)
 
                 reg_full = Ridge(alpha=float(best_alpha), fit_intercept=True)
                 reg_full.fit(x_v_norm, y_v, sample_weight=w_v)

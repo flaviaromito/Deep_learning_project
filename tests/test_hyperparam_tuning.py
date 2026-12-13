@@ -17,6 +17,7 @@ from src.hyperparam_tuning import (
     TUNING_FAMILIES,
     TUNING_GRID,
     _find_reusable_baseline,
+    _reset_loader_generator,
     apply_overrides,
     run_tuning,
 )
@@ -147,6 +148,30 @@ class TestHyperparamTuning(unittest.TestCase):
 
             cfg_diff_seed = apply_overrides(base_cfg, "residual_mlp", seed=43, overrides={})
             self.assertIsNone(_find_reusable_baseline("residual_mlp", 43, cfg_diff_seed, base_runs))
+
+    def test_reset_loader_generator_eliminates_rng_drift(self) -> None:
+        ds = torch.utils.data.TensorDataset(torch.arange(20))
+        gen = torch.Generator().manual_seed(42)
+        loader = torch.utils.data.DataLoader(ds, batch_size=4, shuffle=True, generator=gen)
+
+        _reset_loader_generator(loader, 42)
+        order_first = [batch[0].tolist() for batch in loader]
+
+        # Avanza lo stato del generatore simulando epoche precedenti.
+        _ = [batch[0].tolist() for batch in loader]
+        order_drifted = [batch[0].tolist() for batch in loader]
+        self.assertNotEqual(order_first, order_drifted)
+
+        _reset_loader_generator(loader, 42)
+        order_reset = [batch[0].tolist() for batch in loader]
+        self.assertEqual(order_first, order_reset)
+
+        _reset_loader_generator(loader, 43)
+        order_other_seed = [batch[0].tolist() for batch in loader]
+        self.assertNotEqual(order_first, order_other_seed)
+
+        # Loader senza generatore (es. lista dummy) non deve sollevare errori.
+        _reset_loader_generator([], 42)
 
 
 if __name__ == "__main__":

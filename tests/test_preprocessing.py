@@ -211,7 +211,6 @@ class TestArcsinhScaler(unittest.TestCase):
         # Costruiamo 2 finestre concatenate (lunghezza 4 + lunghezza 4 = 8 righe)
         raw = np.ones((8, N_DEFAULT_FEATURES), dtype=np.float32)
         mask = np.zeros((8, N_DEFAULT_FEATURES), dtype=bool)
-        offsets = np.array([0, 4, 8], dtype=np.int64)
 
         # Wind == 0.0 su riga 1, wind > 0 su riga 0, wind già NaN su riga 2
         raw[0, 0] = 3.5
@@ -241,7 +240,7 @@ class TestArcsinhScaler(unittest.TestCase):
             mask[r, 18:21] = False
             raw[r, 18:21] = [nd, gn, ev]
 
-        dom_h, dmsk_h = compute_domain_features(raw, mask, offsets, DOMAIN_FEATURE_NAMES, is_future=False)
+        dom_h, dmsk_h = compute_domain_features(raw, mask, DOMAIN_FEATURE_NAMES, is_future=False)
         idx = {name: i for i, name in enumerate(DOMAIN_FEATURE_NAMES)}
 
         # Verifica formule fisiche esatte alla riga 0
@@ -262,10 +261,10 @@ class TestArcsinhScaler(unittest.TestCase):
 
         # Le slope clear-sky non sono più duplicate in domain_features (vivono in extract_clear_sky_trends)
         with self.assertRaises(ValueError):
-            compute_domain_features(raw, mask, offsets, ("ndvi_slope_clear_sky",), is_future=False)
+            compute_domain_features(raw, mask, ("ndvi_slope_clear_sky",), is_future=False)
 
         # In future tutte le feature della clorofilla devono essere 100% mascherate
-        _, dmsk_f = compute_domain_features(raw, mask, offsets, DOMAIN_FEATURE_NAMES, is_future=True)
+        _, dmsk_f = compute_domain_features(raw, mask, DOMAIN_FEATURE_NAMES, is_future=True)
         for ch in DOMAIN_CHLOROPHYLL_FEATURES:
             self.assertTrue(dmsk_f[:, idx[ch]].all())
 

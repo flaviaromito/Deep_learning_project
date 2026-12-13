@@ -31,6 +31,7 @@ import math
 
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -247,7 +248,7 @@ class MonotonicQuantileHead(nn.Module):
         self.head_hidden_dim = head_hidden_dim
         # Skip-connection di last_obs in ingresso alla testa (attiva di default quando residual=True):
         # permette a raw_low e raw_high di condizionarsi direttamente al livello iniziale V(t0),
-        # catturando l'eteroschedasticità asimmetrica (0.35x -> 2.17x) emersa dalla Domain EDA.
+        # catturando l'eteroschedasticità asimmetrica (0.40x -> 2.17x) emersa dalla Domain EDA.
         self.condition_on_last_obs = residual if condition_on_last_obs is None else bool(condition_on_last_obs)
 
         head_in_features = in_features + (n_targets if self.condition_on_last_obs else 0)
@@ -487,3 +488,49 @@ def extract_clear_sky_trends(
         ],
         dim=-1,
     )  # (B, 24)
+
+
+def weighted_quantiles(
+    values: np.ndarray,
+    quantiles: Sequence[float],
+    weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """Calcola quantili empirici pesati (minimizzatore della Pinball Loss pesata).
+
+    Con `weights=None` usa `np.quantile`. Con pesi non negativi, calcola i salti
+    della CDF empirica pesata in modo coerente con `sum_i w_i * rho_q(v_i - theta)`.
+    """
+    vals = np.asarray(values, dtype=np.float64)
+    qs = np.asarray([float(q) for q in quantiles], dtype=np.float64)
+    if weights is None:
+        vals_ok = vals[np.isfinite(vals)]
+        if vals_ok.size == 0:
+            raise ValueError("Impossibile calcolare i quantili su un vettore vuoto.")
+        return np.asarray(np.quantile(vals_ok, qs), dtype=np.float64)
+
+    w = np.asarray(weights, dtype=np.float64)
+    if w.shape != vals.shape:
+        raise ValueError(f"weights shape {w.shape} diversa da values shape {vals.shape}.")
+    ok = np.isfinite(vals) & np.isfinite(w) & (w > 0.0)
+    vals_ok = vals[ok]
+    w_ok = w[ok]
+    if vals_ok.size == 0:
+        raise ValueError("Nessuna osservazione finita con peso positivo per i quantili pesati.")
+
+    order = np.argsort(vals_ok, kind="mergesort")
+    v_sorted = vals_ok[order]
+    w_sorted = w_ok[order]
+    cum_w = np.cumsum(w_sorted) / float(np.sum(w_sorted))
+    n = v_sorted.size
+
+    out = np.empty(qs.size, dtype=np.float64)
+    for k, q_val in enumerate(qs):
+        q_f = float(q_val)
+        idx = int(np.searchsorted(cum_w, q_f, side="left"))
+        if idx >= n:
+            out[k] = float(v_sorted[-1])
+        elif idx + 1 < n and math.isclose(float(cum_w[idx]), q_f, rel_tol=0.0, abs_tol=1e-12):
+            out[k] = 0.5 * float(v_sorted[idx] + v_sorted[idx + 1])
+        else:
+            out[k] = float(v_sorted[idx])
+    return out

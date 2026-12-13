@@ -25,7 +25,7 @@ Per costruzione, la baseline di persistenza ha MASE = 1.0 su ogni split.
 
 Uso da riga di comando (vedi main.py):
 
-    python main.py eval runs/transformer_f31/best.pt
+    python main.py eval runs/transformer_seed42/best.pt
     python main.py eval runs/*/best.pt --splits id ood_s ood_t
 """
 

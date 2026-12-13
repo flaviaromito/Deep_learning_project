@@ -426,8 +426,6 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                 area_hm_list: list[np.ndarray] = []
                 area_f_list: list[np.ndarray] = []
                 area_fm_list: list[np.ndarray] = []
-                area_h_lens: list[int] = []
-                area_f_lens: list[int] = []
 
                 for i in range(n_sel):
                     h_i = np.asarray(h_iter[i], dtype=np.float32)
@@ -439,8 +437,6 @@ class VegetationDataset(Dataset[dict[str, Any]]):
                     lh_i = int(h_i.shape[0])
                     lf_i = int(f_i.shape[0])
 
-                    area_h_lens.append(lh_i)
-                    area_f_lens.append(lf_i)
                     hist_lens.append(lh_i)
                     fut_lens.append(lf_i)
                     area_h_list.append(h_i)
@@ -475,16 +471,11 @@ class VegetationDataset(Dataset[dict[str, Any]]):
 
                 # Calcolo feature di dominio sulle unità fisiche grezze PRIMA di drop_features e scaling
                 if domain_names:
-                    area_h_offsets = np.zeros(n_sel + 1, dtype=np.int64)
-                    np.cumsum(area_h_lens, out=area_h_offsets[1:])
-                    area_f_offsets = np.zeros(n_sel + 1, dtype=np.int64)
-                    np.cumsum(area_f_lens, out=area_f_offsets[1:])
-
                     h_dom, hm_dom = compute_domain_features(
-                        h_raw_cat, hm_raw_cat, area_h_offsets, domain_names, is_future=False
+                        h_raw_cat, hm_raw_cat, domain_names, is_future=False
                     )
                     f_dom, fm_dom = compute_domain_features(
-                        f_raw_cat, fm_raw_cat, area_f_offsets, domain_names, is_future=True
+                        f_raw_cat, fm_raw_cat, domain_names, is_future=True
                     )
                 else:
                     h_dom = hm_dom = f_dom = fm_dom = None

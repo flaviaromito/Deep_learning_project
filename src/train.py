@@ -530,7 +530,11 @@ def train(
             verbose=verbose,
         )
     elif hasattr(model, "fit_from_loader") and callable(model.fit_from_loader):
-        model.fit_from_loader(train_loader)
+        model.fit_from_loader(
+            train_loader,
+            group_weights=train_group_weights,
+            sample_weight_by=sample_weight_by,
+        )
     train_criterion = build_loss(cfg).to(device)
     # In validazione monitoriamo SEMPRE la sola Pinball Loss pura (coupling_weight=0.0):
     # così `val_loss` ed early stopping sono 100% confrontabili anche tra esperimenti
@@ -574,7 +578,11 @@ def train(
     if verbose:
         n_params = sum(p.numel() for p in model.parameters())
         print(f"Modello: {cfg['model']['name']} ({n_params:,} parametri) | device: {device} | epoche: {epochs}")
-        if train_group_weights is not None:
+        if train_group_weights is not None and (
+            trainable
+            or (hasattr(model, "fit_from_loaders") and callable(model.fit_from_loaders))
+            or (hasattr(model, "fit_from_loader") and callable(model.fit_from_loader))
+        ):
             w_vals = list(train_group_weights.values())
             w_min, w_max = min(w_vals), max(w_vals)
             print(

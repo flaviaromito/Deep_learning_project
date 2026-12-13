@@ -258,6 +258,17 @@ def write_weather_qc_csv(audit_result: dict[str, Any], out_path: str | Path) -> 
     return path
 
 
+def _to_repo_relative(path: Path | str) -> str:
+    """Restituisce un path POSIX relativo a `PROJECT_ROOT` quando possibile."""
+    raw = Path(path)
+    root = PROJECT_ROOT.resolve()
+    candidate = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    try:
+        return candidate.relative_to(root).as_posix()
+    except ValueError:
+        return raw.as_posix()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Audit fisico delle covariate meteorologiche E-OBS sul solo split train."
@@ -308,7 +319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "totals": audit_crop60["totals"],
             "tiles_with_temp_inv": audit_crop60["tiles_with_temp_inv"],
             "temp_inversion_examples": audit_crop60["temp_inversion_examples"],
-            "csv_path": str(csv_crop60),
+            "csv_path": _to_repo_relative(csv_crop60),
         },
     }
 
@@ -320,7 +331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "totals": audit_all["totals"],
             "tiles_with_temp_inv": audit_all["tiles_with_temp_inv"],
             "temp_inversion_examples": audit_all["temp_inversion_examples"],
-            "csv_path": str(csv_all),
+            "csv_path": _to_repo_relative(csv_all),
         }
 
     summary_path = out_dir / "weather_qc_summary.json"

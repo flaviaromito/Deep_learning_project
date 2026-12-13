@@ -31,7 +31,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015950778256609288,
       "val_macro_area_mase": 0.7201745246869702,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G3_minleaf100/seed43/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G3_minleaf100/seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -58,7 +58,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015965910473422273,
       "val_macro_area_mase": 0.7205542917231612,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G3_minleaf100/seed44/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G3_minleaf100/seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -85,7 +85,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015967556071576197,
       "val_macro_area_mase": 0.7205161211867595,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G3_minleaf100/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G3_minleaf100/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -112,7 +112,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.01600803480158629,
       "val_macro_area_mase": 0.721166199856261,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G5_l2_5/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G5_l2_5/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -140,7 +140,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.01601352176948841,
       "val_macro_area_mase": 0.7211594631382021,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G4_lr003/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G4_lr003/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -165,7 +165,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.016027629399955404,
       "val_macro_area_mase": 0.7204728519504339,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gbdt_seed42/best.pt",
+      "checkpoint_path": "runs/gbdt_seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -190,7 +190,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.01602447833331548,
       "val_macro_area_mase": 0.721801106500781,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gbdt_seed43/best.pt",
+      "checkpoint_path": "runs/gbdt_seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -215,7 +215,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.016035598768478175,
       "val_macro_area_mase": 0.7220212525752515,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gbdt_seed44/best.pt",
+      "checkpoint_path": "runs/gbdt_seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -242,7 +242,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.016065586977993967,
       "val_macro_area_mase": 0.7296828775068055,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G1_leaves15/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G1_leaves15/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -269,7 +269,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.01607364665445873,
       "val_macro_area_mase": 0.7175754405390934,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gbdt/G2_leaves63/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gbdt/G2_leaves63/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -296,7 +296,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.014928738808612764,
       "val_macro_area_mase": 0.6939704419117212,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M4_drop02/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M4_drop02/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -323,7 +323,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015134618243495374,
       "val_macro_area_mase": 0.6991487740084953,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M4_drop02/seed44/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M4_drop02/seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -348,7 +348,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015109152203224752,
       "val_macro_area_mase": 0.6943485047472888,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/residual_mlp_seed42/best.pt",
+      "checkpoint_path": "runs/residual_mlp_seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -373,7 +373,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015161011183805586,
       "val_macro_area_mase": 0.7066178984605558,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/residual_mlp_seed44/best.pt",
+      "checkpoint_path": "runs/residual_mlp_seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -400,7 +400,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015145554670531301,
       "val_macro_area_mase": 0.7046652780963196,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M3_layers3/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M3_layers3/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -427,7 +427,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015205857888790253,
       "val_macro_area_mase": 0.7035693149173784,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M5_lr5e4/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M5_lr5e4/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -454,7 +454,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015265025838336705,
       "val_macro_area_mase": 0.7112910986596024,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M2_width256/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M2_width256/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -479,7 +479,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015196770455413728,
       "val_macro_area_mase": 0.7096444767959079,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/residual_mlp_seed43/best.pt",
+      "checkpoint_path": "runs/residual_mlp_seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -506,7 +506,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015060027021752749,
       "val_macro_area_mase": 0.7052318777181472,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M1_width64/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M1_width64/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -533,7 +533,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015487775106964514,
       "val_macro_area_mase": 0.7205227946820851,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/residual_mlp/M4_drop02/seed43/best.pt",
+      "checkpoint_path": "runs/tuning/residual_mlp/M4_drop02/seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -560,7 +560,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.0150483289126445,
       "val_macro_area_mase": 0.688786307803214,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R3_drop015/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R3_drop015/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -585,7 +585,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015044651033896071,
       "val_macro_area_mase": 0.6949214517889165,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gru_encdec_seed42/best.pt",
+      "checkpoint_path": "runs/gru_encdec_seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -612,7 +612,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015176658499839733,
       "val_macro_area_mase": 0.6982242738510941,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R4_lr5e4/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R4_lr5e4/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -639,7 +639,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015326936435629558,
       "val_macro_area_mase": 0.7045050608817233,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R3_drop015/seed43/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R3_drop015/seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -666,7 +666,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015431672435093174,
       "val_macro_area_mase": 0.716049581993384,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R1_hid48/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R1_hid48/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -691,7 +691,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015513356333287008,
       "val_macro_area_mase": 0.7069148203217623,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gru_encdec_seed44/best.pt",
+      "checkpoint_path": "runs/gru_encdec_seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -718,7 +718,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015420648540981746,
       "val_macro_area_mase": 0.7119976504277333,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R2_hid96/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R2_hid96/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -745,7 +745,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015469286502463103,
       "val_macro_area_mase": 0.7171537485139956,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/gru_encdec/R3_drop015/seed44/best.pt",
+      "checkpoint_path": "runs/tuning/gru_encdec/R3_drop015/seed44/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -770,7 +770,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015633294937781008,
       "val_macro_area_mase": 0.725354358363179,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/gru_encdec_seed43/best.pt",
+      "checkpoint_path": "runs/gru_encdec_seed43/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -795,7 +795,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.014949772925533877,
       "val_macro_area_mase": 0.6864434167867323,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/transformer_seed42/best.pt",
+      "checkpoint_path": "runs/transformer_seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -823,7 +823,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015083477954257738,
       "val_macro_area_mase": 0.6975244294854094,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/transformer/T2_d96/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/transformer/T2_d96/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -850,7 +850,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015181091742290825,
       "val_macro_area_mase": 0.7017973808021004,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/transformer/T3_drop025/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/transformer/T3_drop025/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -877,7 +877,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015274325456765546,
       "val_macro_area_mase": 0.6984996429966034,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/transformer/T4_lr5e4/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/transformer/T4_lr5e4/seed42/best.pt",
       "status": "COMPLETED"
     },
     {
@@ -905,7 +905,7 @@
       "val_crossing_rate": 0.0,
       "val_macro_area_pinball": 0.015422744598959232,
       "val_macro_area_mase": 0.7108493674220013,
-      "checkpoint_path": "/Users/flaviaromito/Desktop/uni/magistrale/deep/Deep_learning_project/runs/tuning/transformer/T1_d48/seed42/best.pt",
+      "checkpoint_path": "runs/tuning/transformer/T1_d48/seed42/best.pt",
       "status": "COMPLETED"
     }
   ],

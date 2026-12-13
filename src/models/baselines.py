@@ -39,6 +39,7 @@ from src.models.common import (
     extract_clear_sky_trends,
     gather_time_steps,
     step_feature_dim,
+    weighted_quantiles,
 )
 
 
@@ -75,7 +76,8 @@ class PersistenceModel(nn.Module):
 class ProbabilisticPersistenceModel(nn.Module):
     """Persistenza probabilistica: `last_obs` + offset empirici costanti dei quantili.
 
-    Stima sul solo split di train i quantili empirici dei residui della persistenza:
+    Stima sul solo split di train i quantili empirici (eventualmente pesati per
+    `group_weights`, coerenti con la Pinball Loss pesata) dei residui della persistenza:
 
         offsets[h, c, q] = Quantile_q(target_train[:, h, c] - last_obs_train[:, c])
 
@@ -111,9 +113,16 @@ class ProbabilisticPersistenceModel(nn.Module):
         self.register_buffer("fitted", torch.tensor(False, dtype=torch.bool))
 
     @torch.no_grad()
-    def fit_from_loader(self, loader: Iterable[Mapping[str, Any]]) -> "ProbabilisticPersistenceModel":
-        """Stima gli offset empirici `(3, 3, Q)` dei residui sul solo `train_loader`."""
+    def fit_from_loader(
+        self,
+        loader: Iterable[Mapping[str, Any]],
+        *,
+        group_weights: Mapping[str, float] | None = None,
+        sample_weight_by: str = "none",
+    ) -> "ProbabilisticPersistenceModel":
+        """Stima gli offset empirici `(3, 3, Q)` dei residui (eventualmente pesati) sul solo `train_loader`."""
         residual_chunks: list[np.ndarray] = []
+        weight_chunks: list[np.ndarray] = []
         for batch in loader:
             target = batch["target"].detach().cpu().numpy().astype(np.float64)         # (B, H, C)
             last_obs = batch["last_obs"].detach().cpu().numpy().astype(np.float64)     # (B, C)
@@ -123,21 +132,27 @@ class ProbabilisticPersistenceModel(nn.Module):
             invalid = target_mask | ~np.isfinite(res)
             res = np.where(invalid, np.nan, res)
             residual_chunks.append(res)
+            if group_weights is not None:
+                weight_chunks.append(
+                    np.array([group_weights[str(g)] for g in batch[sample_weight_by]], dtype=np.float64)
+                )
 
         if not residual_chunks:
             raise ValueError("Impossibile stimare ProbabilisticPersistenceModel su un loader vuoto.")
 
         all_res = np.concatenate(residual_chunks, axis=0)  # (N, H, C)
+        all_w = np.concatenate(weight_chunks, axis=0) if weight_chunks else None
         n_steps, n_targets = all_res.shape[1], all_res.shape[2]
         n_q = len(self.quantiles)
 
         q_res = np.zeros((n_steps, n_targets, n_q), dtype=np.float32)
         for h in range(n_steps):
             for c in range(n_targets):
-                vals = all_res[:, h, c]
-                vals = vals[np.isfinite(vals)]
-                if vals.size > 0:
-                    q_res[h, c] = np.quantile(vals, self.quantiles).astype(np.float32)
+                ok = np.isfinite(all_res[:, h, c])
+                if np.any(ok):
+                    vals = all_res[ok, h, c]
+                    w_vals = all_w[ok] if all_w is not None else None
+                    q_res[h, c] = weighted_quantiles(vals, self.quantiles, weights=w_vals).astype(np.float32)
 
         if self.center_on_last_obs:
             med_idx = min(range(n_q), key=lambda i: abs(self.quantiles[i] - 0.5))

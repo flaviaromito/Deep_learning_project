@@ -2,7 +2,7 @@
 
 Protocollo metodologico (zero test-set peeking):
 - Le Sezioni 1–4 e la diagnosi degli artefatti sensore/E-OBS sono calcolate ESCLUSIVAMENTE
-  sullo split `train` (104.699 finestre) e ancorate alla letteratura biofisica/agronomica
+  sullo split `train` filtrato (`crop >= 60%`, 31 aree, 55.298 finestre) e ancorate alla letteratura biofisica/agronomica
   (Gitelson et al., 1996, 2003; Allen et al., 1998 FAO-56; Porter & Gawith, 1999). Tutte le
   scelte di feature engineering in `src/preprocessing.py` derivano unicamente da qui.
 - La caratterizzazione degli split `id`, `ood_s` e `ood_t` (Sezione 5) è prodotta in sola

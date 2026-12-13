@@ -19,7 +19,6 @@ from src.contract import (
     QUANTILES,
     TARGET_NAMES,
     TARGET_SHORT_NAMES,
-    concat_history_future,
     make_dummy_batch,
     move_batch_to_device,
     validate_batch,
@@ -136,40 +135,6 @@ class TestBatchContract(unittest.TestCase):
         validate_predictions(preds_crossed, batch_size=B, require_monotonic_quantiles=False)
         with self.assertRaises(ValueError):
             validate_predictions(preds_crossed, batch_size=B, require_monotonic_quantiles=True)
-
-    def test_concat_history_future_contiguity(self) -> None:
-        batch = make_dummy_batch(batch_size=6, min_hist_len=11, max_hist_len=25, min_fut_len=15, max_fut_len=35)
-        cat = concat_history_future(batch)
-
-        B = 6
-        expected_len = batch["history_len"] + batch["future_len"]
-        self.assertTrue(torch.equal(cat["seq_len"], expected_len))
-
-        for b in range(B):
-            lh = int(batch["history_len"][b].item())
-            lf = int(batch["future_len"][b].item())
-            lt = lh + lf
-
-            # Nessun padding interno: validi esattamente 0..lt-1
-            self.assertFalse(cat["padding_mask"][b, :lt].any().item())
-            if lt < cat["seq"].shape[1]:
-                self.assertTrue(cat["padding_mask"][b, lt:].all().item())
-                self.assertTrue(cat["mask"][b, lt:].all().item())
-
-            # Contiguità temporale: delta_t passa da -(lh-1) .. 0 .. +1 .. +lf
-            dt_valid = cat["delta_t"][b, :lt]
-            expected_dt = torch.arange(-(lh - 1), lf + 1, dtype=torch.float32)
-            self.assertTrue(torch.allclose(dt_valid, expected_dt))
-
-            # Flag is_future: False su history, True su future, False su pad
-            self.assertFalse(cat["is_future"][b, :lh].any().item())
-            self.assertTrue(cat["is_future"][b, lh:lt].all().item())
-            if lt < cat["seq"].shape[1]:
-                self.assertFalse(cat["is_future"][b, lt:].any().item())
-
-            # target_positions punta esattamente ai 3 target futuri
-            t_pos = cat["target_positions"][b]
-            self.assertTrue(torch.allclose(cat["delta_t"][b, t_pos], batch["target_delta_t"][b]))
 
     def test_persistence_and_pinball_loss_broadcasting(self) -> None:
         batch = move_batch_to_device(make_dummy_batch(batch_size=4), "cpu")

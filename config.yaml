@@ -40,13 +40,13 @@ preprocessing:
   normalize_targets: true       # applica standardization_arcsinh ai target (inversa in valutazione)
   nan_fill_value: 0.0           # riempimento post-scaling dopo masking (MAI interpolazione)
   mask_true_is_missing: true    # convenzione fissa: True = NaN/padding, False = valido
-  max_seq_len: 150              # supporta sequenze fino ad almeno 150 giorni (ood_s arriva a 126)
+  max_seq_len: 150              # usato solo con dynamic_padding: false (capacità minima 150 giorni; ood_s arriva a 126)
   dynamic_padding: true         # padding alla lunghezza massima del batch
   use_climate: false            # fisso a false: 100% "unknown" su ood_s
   use_future_meteo: true        # false solo per ablation senza meteo futuro
   drop_features: [wind]         # rimossa dopo ablazione multi-seed su val (53.9% zeri in history vs 27.1% negativi in future sulle 31 aree)
   add_delta_t: true             # feature temporali Δt rispetto a t0 e ai future_target_positions
-  mask_wind_zeros: false        # disattivato perché wind è già rimossa in drop_features
+  mask_wind_zeros: false        # opzione legacy disattivata (wind è già rimossa in drop_features; statistiche wind > 0 precalcolate sulle 84 aree)
   clean_history_weather: true   # QC fisico E-OBS in history (inversioni termiche, limiti fisici)
   weather_temp_tolerance: 1.0   # tolleranza in °C per le inversioni nella terna T_min <= T_avg <= T_max
   weather_temp_policy: mask_triplet  # mask_triplet | ignore
@@ -62,6 +62,8 @@ preprocessing:
 
 # -----------------------------------------------------------------------------
 # Vincoli fissati dalla traccia (non modificare)
+# `targets`, `n_past` e `n_future` sono documentali e verificati contro `src/contract.py`;
+# `quantiles` è letto attivamente da loss, modelli probabilistici e valutazione.
 # -----------------------------------------------------------------------------
 task:
   targets: [NDVI, GNDVI, EVI]
@@ -140,7 +142,7 @@ training:
   early_stopping_patience: 10 # epoche senza miglioramento in validazione; null per disattivare
   loss: pinball               # pinball (Pinball Loss sui quantili di task.quantiles)
   coupling_weight: 0.0        # penalità opzionale |ΔNDVI - ΔGNDVI| solo in train (val resta Pinball pura; 0.0 = spenta)
-  sample_weight_by: area      # none | area | climate (attiva su area dopo ablazione su val; val resta non pesata)
+  sample_weight_by: area      # none | area | climate (pesatura temperata per area: neutra su val rispetto a none, gamma=1.0 scartato; val resta non pesata)
   sample_weight_power: 0.5    # esponente gamma in w_g ∝ n_g^(-gamma): 0.5 attenua top-3 aree (51.1%->31.9%, ratio 5.7x)
   device: auto                # auto (cuda -> mps -> cpu) | cpu | cuda | mps
 

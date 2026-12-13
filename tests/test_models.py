@@ -98,6 +98,23 @@ class TestProbabilisticPersistenceModel(unittest.TestCase):
         validate_predictions(preds, batch_size=16, require_monotonic_quantiles=True)
         torch.testing.assert_close(preds[..., 1], PersistenceModel()(batch)[..., 1])
 
+    def test_fit_from_loader_respects_group_weights(self) -> None:
+        batch = make_dummy_batch(batch_size=6, seed=33)
+        batch["area"] = ["A", "A", "A", "B", "B", "B"]
+        batch["last_obs"].zero_()
+        batch["target_mask"].zero_()
+        batch["target"][:3].fill_(0.0)
+        batch["target"][3:].fill_(10.0)
+
+        m_a = ProbabilisticPersistenceModel().fit_from_loader(
+            [batch], group_weights={"A": 9.0, "B": 1.0}, sample_weight_by="area"
+        )
+        m_b = ProbabilisticPersistenceModel().fit_from_loader(
+            [batch], group_weights={"A": 1.0, "B": 9.0}, sample_weight_by="area"
+        )
+        torch.testing.assert_close(m_a.offsets[..., 1], torch.zeros((3, 3), dtype=torch.float32))
+        torch.testing.assert_close(m_b.offsets[..., 1], torch.full((3, 3), 10.0, dtype=torch.float32))
+
 
 class TestResidualMLPBaseline(unittest.TestCase):
     def test_contract_and_monotonic_quantiles(self) -> None:
@@ -696,6 +713,35 @@ class TestLinearWeatherBaseline(unittest.TestCase):
             batch = val_loader[0]
             torch.testing.assert_close(reloaded(batch), res.model(batch))
             validate_predictions(reloaded(batch), batch_size=len(batch["area"]), require_monotonic_quantiles=True)
+
+    def test_fit_from_loaders_weights_oof_quantiles(self) -> None:
+        from src.train import make_dummy_loaders
+
+        cfg = copy.deepcopy(load_config())
+        cfg["model"]["name"] = "linear_weather"
+        train_loader, _ = make_dummy_loaders(cfg, n_train_batches=2, n_val_batches=1, batch_size=12, seed=7)
+        for b in train_loader:
+            b["area"] = ["A"] * 6 + ["B"] * 6
+            b["last_obs"].zero_()
+            b["target_mask"].zero_()
+            b["target"][:6].fill_(0.0)
+            b["target"][6:].fill_(5.0)
+
+        m_unw = LinearWeatherBaseline(num_features=infer_num_features(cfg), alphas=(1000.0,), n_cv_folds=2)
+        m_unw.fit_from_loaders(train_loader, seed=42, verbose=False)
+
+        m_w = LinearWeatherBaseline(num_features=infer_num_features(cfg), alphas=(1000.0,), n_cv_folds=2)
+        m_w.fit_from_loaders(
+            train_loader,
+            group_weights={"A": 0.05, "B": 10.0},
+            sample_weight_by="area",
+            seed=42,
+            verbose=False,
+        )
+        # Dando molto peso al gruppo B (residui +5), i bias/offset si spostano verso l'alto rispetto al caso non pesato.
+        pred_unw = m_unw(train_loader[0])[..., 1].mean().item()
+        pred_w = m_w(train_loader[0])[..., 1].mean().item()
+        self.assertGreater(pred_w, pred_unw + 1.0)
 
 
 class TestBuildModel(unittest.TestCase):

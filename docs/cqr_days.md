@@ -38,7 +38,7 @@ Nella fascia 29+ la copertura sale di 5,6 punti su `ood_s` e di 6,1 su `ood_t`. 
 | `ood_t` | `per_passo` | 0,2810 | 0,03322 | 0,1433 |
 | `ood_t` | `per_fascia_min0` | **0,2790** | **0,03314** | 0,1480 |
 
-Gli intervalli sono più larghi del 3,3–4,1%, ma interval score e CRPS migliorano su tutti gli split di test. La copertura aggiuntiva non deriva quindi solo da intervalli più ampi: l’ampiezza viene spostata verso gli orizzonti lunghi. Le differenze di CRPS sono piccole perché la calibrazione modifica solo q10 e q90.
+Gli intervalli sono più larghi del 3,2–4,1%, ma interval score e CRPS migliorano su tutti gli split di test. La copertura aggiuntiva non deriva quindi solo da intervalli più ampi: l’ampiezza viene spostata verso gli orizzonti lunghi. Le differenze di CRPS sono piccole perché la calibrazione modifica solo q10 e q90.
 
 ## Varianti scartate
 

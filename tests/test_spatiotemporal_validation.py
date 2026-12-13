@@ -291,38 +291,32 @@ class TestSpatiotemporalValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit_spatiotemporal_split(_resign(bad_late), train_dir)
 
-            # 7. Overlapping interval on shared csv between fitting and val_temporal
-            # Aggiungiamo una finestra sovrapposta sullo stesso csv_b1 e la assegniamo a val_temporal
+            # 7. Overlap temporale su stesso source_csv tra fitting e val_temporal
             root2 = Path(tmp) / "overlap_test"
             cfg2, train_dir2 = _build_synthetic_repo(root2)
             _write_tile(
                 train_dir2,
-                "31AAA",
+                "30AAA",
                 [
-                    ("2018-07-01", "2018-07-20", "csv_b1"),
-                    ("2018-07-10", "2018-07-28", "csv_b1"),  # si sovrappone alla prima
+                    ("2018-07-01", "2018-07-14", "csv_a1"),
+                    ("2018-07-10", "2018-07-28", "csv_a1"),  # sovrapposta alla prima su csv_a1
+                    ("2019-02-01", "2019-02-20", "csv_a1"),
+                    ("2019-12-20", "2020-01-05", "csv_a2"),
+                    ("2020-01-02", "2020-01-20", "csv_a2"),
                 ],
                 climate="Csa",
             )
-            m_ov = build_spatiotemporal_split(cfg2, project_root=root2)
-            # Spostiamo artificialmente la seconda finestra di 31AAA (global index 6) da fitting a val_temporal
-            # e rilassiamo i bound solo modificando le date? No, controlliamo prima che overlapping_intervals scatti
-            # su un caso valido dopo embargo: usiamo embargo=0 con cutoff=2018-07-15 e intervalli che si toccano
-            m_ov2 = build_spatiotemporal_split(cfg2, cutoff="2018-07-15", embargo_days=0, project_root=root2)
-            # La finestra 2 ("2018-07-10".."2018-07-28") è finita in excluded; spostandola in val_temporal scatta bound o overlap
-            # Per testare specificamente l'overlap di intervalli condivisi su csv, usiamo un caso dove t0 >= late_start ma
-            # il check intervalli su val_temporal vs fitting viene forzato con una finestra fitting che invade l'intervallo:
-            _write_tile(
-                train_dir2,
-                "31AAA",
-                [
-                    ("2018-07-01", "2018-07-20", "csv_b1"),
-                    ("2019-02-01", "2019-02-20", "csv_b1"),
-                ],
-                climate="Csa",
-            )
-            m_ok = build_spatiotemporal_split(cfg2, project_root=root2)
-            self.assertEqual(audit_spatiotemporal_split(m_ok, train_dir2)["status"], "PASS")
+            m_ov = build_spatiotemporal_split(cfg2, cutoff="2018-07-15", embargo_days=0, project_root=root2)
+            self.assertEqual(audit_spatiotemporal_split(m_ov, train_dir2)["status"], "PASS")
+            self.assertIn(0, m_ov["partitions"]["fitting"])
+            self.assertIn(1, m_ov["partitions"]["excluded"])
+
+            bad_ov = copy.deepcopy(m_ov)
+            bad_ov["partitions"]["excluded"].remove(1)
+            bad_ov["partitions"]["val_temporal"].append(1)
+            bad_ov["parameters"]["embargo_days"] = -5  # bypassa il check embargo per isolare l'overlap
+            with self.assertRaisesRegex(ValueError, "Overlap temporale"):
+                audit_spatiotemporal_split(_resign(bad_ov), train_dir2)
 
             # 8. Shared tile/CSV tra fitting e val_spatial (spostiamo un indice di fitting in val_spatial)
             bad_geo = copy.deepcopy(base)

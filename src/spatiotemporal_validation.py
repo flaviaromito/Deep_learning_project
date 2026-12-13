@@ -602,17 +602,23 @@ def build_spatiotemporal_loaders(
     *,
     splits: Sequence[str] = ACTIVE_PARTITIONS,
     batch_size: int | None = None,
+    domain_stats: Mapping[str, Mapping[str, float]] | None = None,
     project_root: Path = PROJECT_ROOT,
 ) -> dict[str, DataLoader]:
     """Costruisce i DataLoader PyTorch per le viste richieste del manifest spazio-temporale."""
     prep = PreprocessingConfig.from_config(cfg)
     if prep.normalize_features or prep.normalize_targets:
-        fit_idx = (
-            manifest["partitions"]["fitting"]
-            if (prep.normalize_features and bool(prep.domain_features))
-            else None
-        )
-        scaler = ArcsinhScaler.from_config(cfg, project_root=project_root, fit_indices=fit_idx)
+        if domain_stats is not None:
+            scaler = ArcsinhScaler.from_config(
+                cfg, project_root=project_root, domain_stats=domain_stats
+            )
+        else:
+            fit_idx = (
+                manifest["partitions"]["fitting"]
+                if (prep.normalize_features and bool(prep.domain_features))
+                else None
+            )
+            scaler = ArcsinhScaler.from_config(cfg, project_root=project_root, fit_indices=fit_idx)
     else:
         scaler = None
     data_cfg = cfg["data"]
@@ -673,6 +679,17 @@ def _predict_raw_on_split(
     return preds_raw, pred_set.target_raw, pred_set.target_mask, pred_set.areas, last_obs_raw
 
 
+def _reset_loader_generator(loader: Any, seed: int) -> None:
+    """Reimposta il generatore RNG del DataLoader per evitare drift tra modelli sequenziali."""
+    gen = getattr(loader, "generator", None)
+    if gen is not None:
+        gen.manual_seed(int(seed))
+    sampler = getattr(loader, "sampler", None)
+    sampler_gen = getattr(sampler, "generator", None)
+    if sampler_gen is not None and sampler_gen is not gen:
+        sampler_gen.manual_seed(int(seed))
+
+
 def _metrics_row(model_label: str, split_name: str, report: Mapping[str, Any]) -> dict[str, Any]:
     ov = report["overall"]
     return {
@@ -703,7 +720,7 @@ def evaluate_spatiotemporal_checkpoints(
 ) -> dict[str, Any]:
     """Valuta i checkpoint addestrati su `fitting` su `val_spatial`, `val_temporal`, `val_combined`."""
     eval_splits = ("val_spatial", "val_temporal", "val_combined")
-    loaders = build_spatiotemporal_loaders(cfg, manifest, splits=eval_splits, project_root=project_root)
+    loaders_cache: dict[str, dict[str, DataLoader]] = {}
     dev = resolve_device(device)
     quantiles = tuple(cfg.get("task", {}).get("quantiles", QUANTILES))
 
@@ -714,6 +731,24 @@ def evaluate_spatiotemporal_checkpoints(
     for model_label, ckpt_path in ckpt_paths.items():
         model, ckpt = load_model_from_checkpoint(ckpt_path, device=dev)
         ckpt_cfg = ckpt["config"]
+        ckpt_domain_stats = ckpt.get("domain_stats")
+        loader_key = json.dumps(
+            {
+                "data": ckpt_cfg.get("data"),
+                "preprocessing": ckpt_cfg.get("preprocessing"),
+                "domain_stats": ckpt_domain_stats,
+            },
+            sort_keys=True,
+        )
+        if loader_key not in loaders_cache:
+            loaders_cache[loader_key] = build_spatiotemporal_loaders(
+                ckpt_cfg,
+                manifest,
+                splits=eval_splits,
+                domain_stats=ckpt_domain_stats,
+                project_root=project_root,
+            )
+        loaders = loaders_cache[loader_key]
         raw_cache[model_label] = {}
         reports[model_label] = {}
 
@@ -729,7 +764,7 @@ def evaluate_spatiotemporal_checkpoints(
             rows.append(_metrics_row(model_label, sp, rep))
 
         # CQR calibrato esclusivamente su val_spatial (solo per modelli con intervalli o probabilistic_persistence)
-        if model_label != "persistence":
+        if ckpt_cfg["model"]["name"] != "persistence":
             vp, vt, vm, _, _ = raw_cache[model_label]["val_spatial"]
             cqr_offsets = fit_cqr_offsets(vp, vt, vm, quantiles=quantiles)
             cqr_label = f"{model_label}+cqr"
@@ -866,6 +901,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cfg_m["output"]["dir"] = str(runs_dir)
             exp_name = f"{model_name}_seed{args.seed}"
             cfg_m["output"]["experiment_name"] = exp_name
+            _reset_loader_generator(loaders["fitting"], int(args.seed))
             train(
                 cfg_m,
                 loaders["fitting"],

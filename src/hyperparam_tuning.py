@@ -242,6 +242,28 @@ def _count_model_params(model: torch.nn.Module) -> int:
     return int(sum(p.numel() for p in model.parameters()))
 
 
+def _to_repo_relative(path: Path | str) -> str:
+    """Restituisce un path POSIX relativo a `PROJECT_ROOT` quando possibile."""
+    raw = Path(path)
+    root = PROJECT_ROOT.resolve()
+    candidate = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    try:
+        return candidate.relative_to(root).as_posix()
+    except ValueError:
+        return raw.as_posix()
+
+
+def _reset_loader_generator(loader: Any, seed: int) -> None:
+    """Reimposta il generatore RNG del DataLoader per evitare drift tra run sequenziali."""
+    gen = getattr(loader, "generator", None)
+    if gen is not None:
+        gen.manual_seed(int(seed))
+    sampler = getattr(loader, "sampler", None)
+    sampler_gen = getattr(sampler, "generator", None)
+    if sampler_gen is not None and sampler_gen is not gen:
+        sampler_gen.manual_seed(int(seed))
+
+
 def _build_record(
     *,
     family: str,
@@ -281,7 +303,7 @@ def _build_record(
         "val_crossing_rate": float(ov["crossing_rate"]),
         "val_macro_area_pinball": float(macro["pinball_loss"]) if "pinball_loss" in macro else None,
         "val_macro_area_mase": float(macro["mase"]) if "mase" in macro else None,
-        "checkpoint_path": str(checkpoint_path),
+        "checkpoint_path": _to_repo_relative(checkpoint_path),
         "status": "COMPLETED",
     }
 
@@ -385,6 +407,7 @@ def _run_single_config(
                 f"val_pinball={record['val_pinball']:.5f}, val_mase={record['val_mase']:.4f}"
             )
     else:
+        _reset_loader_generator(train_loader, seed)
         result = train(cfg, train_loader, val_loader, output_dir=run_dir, save=True, verbose=verbose)
         assert result.checkpoint_path is not None
         _, _, hist_sec = _read_history_meta(run_dir / "history.json")
@@ -515,6 +538,9 @@ def _write_reports(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     report_dir.mkdir(parents=True, exist_ok=True)
     all_records = _collect_all_records(output_dir, new_records)
+    for rec in all_records:
+        if rec.get("checkpoint_path"):
+            rec["checkpoint_path"] = _to_repo_relative(rec["checkpoint_path"])
 
     csv_path = report_dir / "tuning_val.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
