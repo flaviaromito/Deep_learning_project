@@ -24,6 +24,7 @@ from src.contract import (
 )
 from src.models.baselines import PersistenceModel, ProbabilisticPersistenceModel, ResidualMLPBaseline
 from src.models.gbdt import QuantileGBDTModel
+from src.models.linear_weather import LinearWeatherBaseline
 from src.models.rnn import EncoderDecoderGRU
 from src.models.transformer import CrossAttentionForecaster
 
@@ -31,6 +32,7 @@ from src.models.transformer import CrossAttentionForecaster
 MODEL_REGISTRY: dict[str, type[nn.Module]] = {
     "persistence": PersistenceModel,
     "probabilistic_persistence": ProbabilisticPersistenceModel,
+    "linear_weather": LinearWeatherBaseline,
     "residual_mlp": ResidualMLPBaseline,
     "gru_encdec": EncoderDecoderGRU,
     "transformer": CrossAttentionForecaster,
@@ -124,7 +126,7 @@ def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.M
         fut_idx = infer_future_feature_indices(cfg)
         if fut_idx and all(i < num_features for i in fut_idx):
             params["future_col_indices"] = fut_idx
-    if name in ("probabilistic_persistence", "gbdt") and "quantiles" not in params:
+    if name in ("probabilistic_persistence", "gbdt", "linear_weather") and "quantiles" not in params:
         task_q = (cfg.get("task") or {}).get("quantiles")
         if task_q is not None:
             params["quantiles"] = tuple(task_q)
@@ -138,6 +140,7 @@ def build_model(cfg: Mapping[str, Any], num_features: int | None = None) -> nn.M
 __all__ = [
     "CrossAttentionForecaster",
     "EncoderDecoderGRU",
+    "LinearWeatherBaseline",
     "MODEL_REGISTRY",
     "PersistenceModel",
     "ProbabilisticPersistenceModel",

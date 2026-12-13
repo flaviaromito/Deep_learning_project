@@ -18,6 +18,7 @@ from src.models import (
     MODEL_REGISTRY,
     CrossAttentionForecaster,
     EncoderDecoderGRU,
+    LinearWeatherBaseline,
     PersistenceModel,
     ProbabilisticPersistenceModel,
     QuantileGBDTModel,
@@ -607,6 +608,94 @@ class TestQuantileGBDTModel(unittest.TestCase):
 
         cls = _SklearnCompatUnpickler(io.BytesIO()).find_class("_loss", "CyPinballLoss")
         self.assertIs(cls, sklearn_cy_loss.CyPinballLoss)
+
+
+class TestLinearWeatherBaseline(unittest.TestCase):
+    """Test per la baseline lineare meteo-aware (`LinearWeatherBaseline`)."""
+
+    @staticmethod
+    def _make_fitted_linear(num_features: int = N_DEFAULT_FEATURES, **kwargs) -> LinearWeatherBaseline:
+        b1 = make_dummy_batch(batch_size=24, num_features=num_features, seed=10)
+        b1["area"] = ["A1" if i < 12 else "A2" for i in range(24)]
+        b2 = make_dummy_batch(batch_size=16, num_features=num_features, seed=11)
+        b2["area"] = ["A3" if i < 8 else "A4" for i in range(16)]
+        val_b = make_dummy_batch(batch_size=12, num_features=num_features, seed=12)
+        params = {"alphas": (1.0, 100.0), "n_cv_folds": 3, **kwargs}
+        model = LinearWeatherBaseline(num_features=num_features, **params)
+        return model.fit_from_loaders([b1, b2], [val_b], seed=42, verbose=False)
+
+    def test_contract_and_monotonic_quantiles_untrained_and_fitted(self) -> None:
+        batch = make_dummy_batch(batch_size=8, seed=1)
+        untrained = LinearWeatherBaseline(num_features=N_DEFAULT_FEATURES)
+        self.assertFalse(bool(untrained.fitted.item()))
+        torch.testing.assert_close(untrained(batch), PersistenceModel()(batch))
+
+        model = self._make_fitted_linear()
+        self.assertTrue(bool(model.fitted.item()))
+        self.assertEqual(sum(p.numel() for p in model.parameters()), 0)
+        preds = model(batch)
+        validate_predictions(preds, batch_size=8, require_monotonic_quantiles=True)
+        self.assertFalse(torch.allclose(preds, PersistenceModel()(batch)))
+
+    def test_strictly_causal_and_metadata_leak_free(self) -> None:
+        model = self._make_fitted_linear()
+        batch = make_dummy_batch(batch_size=8, seed=2)
+        ref = model(batch)
+
+        altered_meta = dict(batch)
+        altered_meta["area"] = ["ALTRA"] * 8
+        altered_meta["climate"] = ["unknown"] * 8
+        altered_meta["target"] = torch.randn_like(batch["target"]) * 5.0
+        altered_meta["target_raw"] = torch.rand_like(batch["target_raw"])
+        torch.testing.assert_close(model(altered_meta), ref)
+
+        first_target = batch["future_target_positions"][:, 0]
+        days = torch.arange(batch["future"].shape[1]).unsqueeze(0)
+        after_first = (days > first_target.unsqueeze(1)).unsqueeze(-1)
+        change = after_first & ~batch["future_mask"]
+        altered_fut = dict(batch)
+        altered_fut["future"] = torch.where(change, batch["future"] + 5.0, batch["future"])
+        preds_fut = model(altered_fut)
+        torch.testing.assert_close(preds_fut[:, 0], ref[:, 0])
+
+    def test_val_loader_is_ignored_during_fit(self) -> None:
+        tr = [make_dummy_batch(batch_size=20, seed=21), make_dummy_batch(batch_size=20, seed=22)]
+        tr[0]["area"] = ["A1" if i < 10 else "A2" for i in range(20)]
+        tr[1]["area"] = ["A3" if i < 10 else "A4" for i in range(20)]
+        val_a = [make_dummy_batch(batch_size=10, seed=31)]
+        val_b = [make_dummy_batch(batch_size=10, seed=99)]
+        val_b[0]["target"] = val_b[0]["target"] * 100.0
+
+        m_a = LinearWeatherBaseline(num_features=N_DEFAULT_FEATURES, alphas=(1.0, 100.0), n_cv_folds=3)
+        m_a.fit_from_loaders(tr, val_a, seed=42, verbose=False)
+        m_b = LinearWeatherBaseline(num_features=N_DEFAULT_FEATURES, alphas=(1.0, 100.0), n_cv_folds=3)
+        m_b.fit_from_loaders(tr, val_b, seed=42, verbose=False)
+
+        for key, buf_a in m_a.named_buffers():
+            torch.testing.assert_close(buf_a, dict(m_b.named_buffers())[key])
+
+    def test_state_dict_roundtrip_and_train_integration(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from src.train import load_model_from_checkpoint, make_dummy_loaders, train
+
+        cfg = copy.deepcopy(load_config())
+        cfg["model"]["name"] = "linear_weather"
+        cfg["model"]["params"]["linear_weather"]["alphas"] = [1.0, 100.0]
+        cfg["model"]["params"]["linear_weather"]["n_cv_folds"] = 3
+        train_loader, val_loader = make_dummy_loaders(cfg, n_train_batches=2, n_val_batches=1, batch_size=16, seed=5)
+        for idx, b in enumerate(train_loader):
+            b["area"] = [f"T{idx}_{i % 2}" for i in range(len(b["area"]))]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "lin_run"
+            res = train(cfg, train_loader, val_loader, output_dir=out_dir, verbose=False)
+            assert res.checkpoint_path is not None
+            reloaded, ckpt = load_model_from_checkpoint(res.checkpoint_path, device="cpu")
+            self.assertEqual(ckpt["config"]["model"]["name"], "linear_weather")
+            batch = val_loader[0]
+            torch.testing.assert_close(reloaded(batch), res.model(batch))
+            validate_predictions(reloaded(batch), batch_size=len(batch["area"]), require_monotonic_quantiles=True)
 
 
 class TestBuildModel(unittest.TestCase):

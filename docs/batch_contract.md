@@ -64,6 +64,9 @@ Ogni iterazione del `DataLoader` restituisce un dizionario `batch: dict[str, Any
 | `sample_idx` | `Tensor (B,)` | `int64` | Indice deterministico del campione nello split. | Tracciabilità / debugging |
 | `forecast_date` *(opzionale)* | `list[str \| None]` (len `B`) | `str \| None` | Data ISO `YYYY-MM-DD` del giorno $t_0$ (`NotRequired`, popolata solo con `include_forecast_dates=True`). | **Solo diagnostica stagionale, grafici ed export `.npz` — mai come input del modello** |
 
+> **Assunzione operativa su `future_target_positions`**:
+> Nel formato ufficiale del dataset, il batch fornisce in input le posizioni esatte delle prossime 3 acquisizioni *clear-sky* (`future_target_positions`, con l'ultimo target sempre a `future_len - 1` e l'equivalente `target_delta_t = future_target_positions + 1`), anche a inferenza. Operativamente questo equivale ad **assumere noto in anticipo il calendario dei giorni futuri senza nuvole**. Pur essendo lecito e previsto dal protocollo del corso (e comune a tutte le architetture del benchmark), in uno scenario applicativo reale senza oracolo di nuvolosità futura occorrerebbe prevedere su una griglia fissa di orizzonti (es. `+5 / +10 / +15` giorni) oppure modellare esplicitamente la probabilità di cielo sereno.
+>
 > **Nota sulla dimensione feature `F`**:
 > Le feature grezze di base sono `21` (ordine canonico definito in `src.contract.FEATURE_NAMES`). Con il default attuale di `config.yaml` (`drop_features: [wind]` + 7 `domain_features` appese in fondo) risulta **`F = 27`** (e i 3 indici vegetativi scalano alle posizioni `17..19`), mentre con `drop_features: []` si ha `F = 28` (indici in `18..20`) e con `domain_features: []` si torna alle `21` feature grezze (`20` senza `wind`). In generale `F = 21 - len(drop_features) + len(domain_features)`. I modelli devono leggere dinamicamente il numero di feature dalla configurazione / metadati del dataset (o da `batch["history"].shape[-1]`), mai hardcodare `21`.
 

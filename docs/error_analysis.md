@@ -79,6 +79,7 @@ Le cinque aree con MASE peggiore e migliore confermano che il limite principale 
 ## Limiti
 
 - I gruppi sono osservazionali: fasce di giorni, stagioni e regimi possono differire anche per area e clima.
+- Sia la valutazione sia l’analisi per giorni effettivi condizionano su `future_target_positions` assunto noto a inferenza (in uno scenario operativo senza calendario *clear-sky* noto a priori occorrerebbe prevedere su orizzonti fissi o stimare la probabilità di cielo sereno; vedi [batch_contract.md](batch_contract.md)).
 - Gli intervalli di confidenza bootstrap sulle metriche complessive e sui confronti sono in [bootstrap_ci.md](bootstrap_ci.md).
 - Su `ood_s` le aree salvate rappresentano bande latitudinali di 0,5° (`36.25`–`60.75`), non singole tile MGRS come in `train`/`val`/`id`/`ood_t`.
 - L’analisi riguarda solo l’ensemble finale (`ensemble_4arch+cqr`). Il confronto tra architetture è in [ablations.md](ablations.md).
