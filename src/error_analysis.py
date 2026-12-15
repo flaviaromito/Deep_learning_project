@@ -178,13 +178,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("predictions_dir", type=Path, help="cartella dei file di predizioni .npz")
     parser.add_argument("--raw", action="store_true", help="usa le predizioni senza CQR")
+    parser.add_argument("--cqr-days", action="store_true", help="usa le predizioni con CQR per fascia di giorni")
     parser.add_argument("--splits", nargs="+", default=DEFAULT_EVAL_SPLITS)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--label", default=None, help="nome del modello da mostrare nel grafico")
     args = parser.parse_args(argv)
-    prefix = "predictions" if args.raw else "predictions_cqr"
-    label = args.label or args.predictions_dir.name + ("" if args.raw else "+cqr")
-    output = args.output_dir or args.predictions_dir / ("error_analysis_raw" if args.raw else "error_analysis_cqr")
+    if args.raw and args.cqr_days:
+        parser.error("Specificare al più uno tra --raw e --cqr-days.")
+    if args.raw:
+        prefix, suffix, default_sub = "predictions", "", "error_analysis_raw"
+    elif args.cqr_days:
+        prefix, suffix, default_sub = "predictions_cqr_days", "+cqr_days", "error_analysis_cqr_days"
+    else:
+        prefix, suffix, default_sub = "predictions_cqr", "+cqr", "error_analysis_cqr"
+    label = args.label or args.predictions_dir.name + suffix
+    output = args.output_dir or args.predictions_dir / default_sub
     rows = []
     try:
         for split in args.splits:

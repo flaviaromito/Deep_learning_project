@@ -33,23 +33,23 @@ Progetto del corso di **Deep Learning** – Laurea Magistrale in Ingegneria dei 
 
 ## 1. Obiettivo e protocollo degli split
 
-Previsione probabilistica di **NDVI, GNDVI ed EVI** sulle **prossime 3 acquisizioni clear-sky** Sentinel-2 (~14 giorni nominali) a partire da 3 osservazioni clear-sky passate e covariate meteo giornaliere E-OBS passate e future (perturbate), con output `3 indici × 3 passi × 3 quantili (0.1, 0.5, 0.9) = 27` valori per finestra, valutati sulla scala originale secondo la specifica in [`docs/Traccia.pdf`](docs/Traccia.pdf). Il modello finale (`ensemble_4arch+cqr`, 4 famiglie architetturali × 3 seed + calibrazione CQR stimata su `val`) riduce la MASE del **24,7–27,5%** rispetto alla persistenza su `id`, `ood_s` e `ood_t`, e si esegue direttamente su un nuovo dataset tramite `python main.py test <percorso>` (vedi [Sezione 3](#3-setup) e [Sezione 9.4](#94-risultati-ufficiali-su-31-aree)).
+Previsione probabilistica di **NDVI, GNDVI ed EVI** sulle **prossime 3 acquisizioni clear-sky** Sentinel-2 (~14 giorni nominali) a partire da 3 osservazioni clear-sky passate e covariate meteo giornaliere E-OBS passate e future (perturbate), con output `3 indici × 3 passi × 3 quantili (0.1, 0.5, 0.9) = 27` valori per finestra, valutati sulla scala originale secondo la specifica in [`docs/Traccia.pdf`](docs/Traccia.pdf). Il modello finale (`ensemble_4arch_kfold5_weighted+cqr`, 4 famiglie architetturali × 5 fold geografici sulle 31 aree `crop >= 60%` = 20 modelli, con pesi sul simplesso e calibrazione CQR standard per passo stimati esclusivamente su tutte le 55.298 finestre Out-Of-Fold) riduce la MASE del **26,2–29,1%** rispetto alla persistenza su `id`, `ood_s` e `ood_t`, e si esegue direttamente su un nuovo dataset tramite `python main.py test <percorso>` (vedi [Sezione 3](#3-setup) e [Sezione 9.4](#94-risultati-ufficiali-su-31-aree)).
 
 | Split | Ruolo | Dove | Quando | Campioni (traccia) | Campioni (nostra EDA su `DATA/`) |
 |---|---|---|---|---|---|
-| `train` | Addestramento | Regioni di training (`crop >= 60%`) | 2017–2020 (fino al 30/05/2020) | 55.338 | **55.298** (31 aree su 84; 80% train = 44.381 / 20% val = 10.917) |
+| `train` | Addestramento | Regioni di training (`crop >= 60%`) | 2017–2020 (fino al 30/05/2020) | 55.338 | **55.298** (31 aree su 84; 5-fold geografica ~80% train / ~20% val per fold) |
 | `id` | Test in-distribution (`val_chopped_multi_output_clear_sky`) | Vicino alle località di training | 2020 | 3.336 | 3.336 (80 aree) |
 | `ood-s` | Test con spostamento spaziale | **Regioni mai viste** (celle latitudine) | 2017–2019 | 25.619 | 25.576 (50 aree) |
 | `ood-t` | Test con spostamento temporale | Stesse località di `id` | **2021–2022** | 6.512 | 6.511 (80 aree) |
 | *hidden* | Valutazione finale | Tenuto dai docenti, mai rilasciato | – | – | – |
 
 > ℹ️ **Chiarimenti ufficiali sugli split**:
-> - La cartella `DATA/train_multi_output_clear_sky/` contiene tutte le 84 aree disponibili (`104.699` finestre fino al `30/05/2020`), ma per rendere i risultati comparabili con il modello di riferimento dei docenti il **solo split di training** viene filtrato alle **31 aree con terreno coltivabile $\ge 60\%$** elencate in [`configs/train_crop60_tiles.txt`](configs/train_crop60_tiles.txt) (**55.298 finestre**, in linea con il numero della traccia), divise **80/20** in addestramento (`44.381` finestre, 20 aree) e validazione interna (`10.917` finestre, 11 aree). Gli split di test (`id`, `ood_s`, `ood_t` e il test finale nascosto) **non vanno filtrati**.
+> - La cartella `DATA/train_multi_output_clear_sky/` contiene tutte le 84 aree disponibili (`104.699` finestre fino al `30/05/2020`), ma per rendere i risultati comparabili con il modello di riferimento dei docenti il **solo split di training** viene filtrato alle **31 aree con terreno coltivabile $\ge 60\%$** elencate in [`configs/train_crop60_tiles.txt`](configs/train_crop60_tiles.txt) (**55.298 finestre**, in linea con il numero della traccia). Per l'ensemble finale si applica una **5-fold Cross-Validation geografica** sulle 31 aree (ciascun fold usa ~80% train / ~20% val disgiunti per early stopping, producendo predizioni Out-Of-Fold su tutte le 55.298 finestre). Gli split di test (`id`, `ood_s`, `ood_t` e il test finale nascosto) **non vanno filtrati**.
 > - La presenza di dati del **2020** nel `train` (fino al `30/05/2020`) è valida e non va rimossa; la cache `val_chopped_multi_output_clear_sky` corrisponde allo split **`id`** (non alla validazione interna).
 > - Il futuro **test set nascosto** avrà lo stesso formato `.npz`/`.json` per area (incluse `target` e `target_mask`), con nomi area a celle di latitudine come in `ood_s`.
 > - Poiché il `train` si estende fino al `30/05/2020`, alcune finestre di `id` condividono il periodo primaverile 2020 su minicubi `.csv` disgiunti, mentre **`ood_t`** (`2021–2022`) è il test temporale rigorosamente disgiunto e **`ood_s`** il test spaziale su regioni inedite.
 
-**Regola anti-leakage:** fitting e scaling usano **solo `train`**, tuning e calibrazione CQR usano solo la validazione interna `val`, mentre `id`, `ood_s`, `ood_t` e lo split nascosto restano strettamente riservati alla valutazione finale.
+**Regola anti-leakage:** fitting e scaling usano **solo `train`**, tuning, pesi dell'ensemble e calibrazione CQR usano esclusivamente la validazione interna (le 55.298 finestre Out-Of-Fold della 5-fold CV per il bundle finale; una singola partizione geografica `val` per le verifiche controllate di tuning e ablation), mentre `id`, `ood_s`, `ood_t` e lo split nascosto restano strettamente riservati alla valutazione finale.
 
 ---
 
@@ -69,7 +69,7 @@ Tutti gli iperparametri e i percorsi del progetto sono centralizzati nel file [`
 
 ### Scelta degli iperparametri di default (`H0_default`)
 
-Gli iperparametri iniziali in [`config.yaml`](config.yaml) sono stati dimensionati sui vincoli del dataset e sulla letteratura standard: architetture neurali compatte a 2 layer (`hidden_dim: 128` per `residual_mlp`, `hidden_dim: 64` per `gru_encdec`, `d_model: 64` / `nhead: 4` per `transformer`) per limitare l'overfitting geografico sulle sole 20 aree di `train`, ottimizzazione standard (`AdamW`, `lr: 1e-3`, scheduler `cosine`, `gradient_clip: 1.0`, `early_stopping_patience: 10`) e default di `HistGradientBoostingRegressor` con regolarizzazione moderata (`max_leaf_nodes: 31`, `min_samples_leaf: 50`, `l2_regularization: 1.0`, `max_features: 0.8`). La verifica sistematica attorno a `H0_default` su capacità maggiori/minori, dropout, regolarizzazione e learning rate è documentata nella [Sezione 8](#8-hyperparameter-tuning-val-only) (`val`-only).
+Gli iperparametri iniziali in [`config.yaml`](config.yaml) sono stati dimensionati sui vincoli del dataset e sulla letteratura standard: architetture neurali compatte a 2 layer (`hidden_dim: 128` per `residual_mlp`, `hidden_dim: 64` per `gru_encdec`, `d_model: 64` / `nhead: 4` per `transformer`) per limitare l'overfitting geografico sulle 31 aree di `train` (~24–25 aree per fold nella 5-fold CV), ottimizzazione standard (`AdamW`, `lr: 1e-3`, scheduler `cosine`, `gradient_clip: 1.0`, `early_stopping_patience: 10`) e default di `HistGradientBoostingRegressor` con regolarizzazione moderata (`max_leaf_nodes: 31`, `min_samples_leaf: 50`, `l2_regularization: 1.0`, `max_features: 0.8`). La verifica sistematica attorno a `H0_default` su capacità maggiori/minori, dropout, regolarizzazione e learning rate è documentata nella [Sezione 8](#8-hyperparameter-tuning-val-only) (`val`-only).
 
 ---
 
@@ -97,13 +97,13 @@ python -m unittest discover tests
 
 ### Valutazione rapida del modello finale su un nuovo dataset (test set nascosto)
 
-Per testare subito l'ensemble finale (`ensemble_4arch+cqr`, 12 modelli pre-addestrati) su un nuovo dataset con lo stesso formato `.npz`/`.json` è sufficiente passare **solo il percorso della cartella dati**:
+Per testare subito l'ensemble finale (`ensemble_4arch_kfold5_weighted+cqr`, 20 modelli pre-addestrati su 5 fold geografici) su un nuovo dataset con lo stesso formato `.npz`/`.json` è sufficiente passare **solo il percorso della cartella dati**:
 
 ```bash
 python main.py test /percorso/del/dataset
 ```
 
-Il repository include già il bundle auto-contenuto [`checkpoints/ensemble_4arch/`](checkpoints/ensemble_4arch/) (i 12 checkpoint + `scaler.json` + gli offset CQR congelati stimati su `val`): **non serve riaddestrare** e **non è necessario avere `DATA/train_multi_output_clear_sky/`** in locale. I report (`metrics.json`, `metrics_cqr.json`, `summary.csv`, `summary.md`) e i grafici vengono salvati in `runs/test_eval/` (opzioni facoltative: `--output-dir`, `--device`, `--save-preds`, `--no-plots`).
+Il repository include già il bundle auto-contenuto [`checkpoints/ensemble_4arch/`](checkpoints/ensemble_4arch/) (i 20 checkpoint + `scaler.json` + pesi OOF delle 4 famiglie + offset CQR per passo congelati stimati su OOF): **non serve riaddestrare** e **non è necessario avere `DATA/train_multi_output_clear_sky/`** in locale. I report (`metrics.json`, `metrics_cqr.json`, `summary.csv`, `summary.md`) e i grafici vengono salvati in `runs/test_eval/` (opzioni facoltative: `--output-dir`, `--device`, `--save-preds`, `--no-plots`).
 
 ---
 
@@ -113,7 +113,7 @@ Il repository include già il bundle auto-contenuto [`checkpoints/ensemble_4arch
 .
 ├── config.yaml                 # configurazione unica (iperparametri e percorsi)
 ├── checkpoints/
-│   └── ensemble_4arch/         # bundle finale auto-contenuto (12 pesi + scaler + CQR)
+│   └── ensemble_4arch/         # bundle finale auto-contenuto (20 pesi 5-fold + scaler + pesi OOF + CQR OOF)
 ├── configs/
 │   ├── train_crop60_tiles.txt  # elenco delle 31 aree train con crop >= 60%
 │   └── ablations_crop60/       # 14 configurazioni YAML per gli studi ablativi
@@ -144,13 +144,15 @@ Il repository include già il bundle auto-contenuto [`checkpoints/ensemble_4arch
 │   ├── metrics.py              # script ufficiale docenti (last_observation, metrics)
 │   ├── losses.py               # Pinball Loss e build_loss()
 │   ├── train.py                # ciclo di addestramento, checkpoint, load_model_from_checkpoint
-│   ├── eval.py                 # valutazione, CQR post-hoc su val (`--cqr-by-days`), ensemble e summary
+│   ├── kfold.py                # 5-fold CV geografica (20 modelli), pesi OOF, CQR OOF ed export bundle
+│   ├── eval.py                 # valutazione, CQR post-hoc (`--calibrate-cqr` / `--cqr-by-days`), ensemble e summary
 │   ├── eval_plots.py           # grafici di training e diagnostica (incluso ensemble)
 │   ├── error_analysis.py       # diagnostica errori per giorni, regime, cali e stagione
 │   ├── area_analysis.py        # metriche per singola area e profilo latitudinale ood_s
 │   ├── cqr_days.py             # confronto CQR per passo vs per fasce di giorni / scalata
 │   ├── bootstrap_ci.py         # cluster bootstrap per area su ensemble, diversità e ablazioni
 │   ├── hyperparam_tuning.py    # ricerca iperparametri val-only (screen + confirm multi-seed)
+│   ├── kfold.py                # 5-fold CV geografica sulle 31 aree, pesi simplesso OOF e CQR OOF
 │   └── models/                 # architetture (baseline, RNN, Transformer, GBDT)
 │       ├── __init__.py         # registro dei modelli e build_model(cfg)
 │       ├── baselines.py        # persistenza, persistenza probabilistica e ResidualMLP
@@ -174,6 +176,7 @@ Il repository include già il bundle auto-contenuto [`checkpoints/ensemble_4arch
     ├── test_bootstrap_ci.py    # test su bootstrap per area e differenze appaiate
     ├── test_models.py          # test su baseline, GRU, Transformer, GBDT e build_model
     ├── test_hyperparam_tuning.py  # test su tuning val-only, anti-leakage e resume
+    ├── test_kfold.py           # test su 5-fold geografica, audit, pesi OOF, CQR e bundle
     └── test_train.py           # test su training loop, checkpoint e comando train
 ```
 
@@ -248,7 +251,7 @@ Sulla base dell'EDA, tutta la pipeline dati ([`src/preprocessing.py`](src/prepro
 > ⚠️ **Assunzione operativa su `future_target_positions`:** il protocollo del dataset fornisce a inferenza le posizioni esatte delle 3 future acquisizioni *clear-sky* (`future_target_positions`), assumendo di fatto noto in anticipo il calendario dei giorni senza nuvole; in un contesto reale servirebbe una griglia fissa di orizzonti o una stima esplicita della copertura nuvolosa (vedi [`docs/batch_contract.md`](docs/batch_contract.md), sezione 2).
 
 **Protocollo di validazione interna e audit anti-leakage:**
-- **Partizione primaria `80/20` per area**: lo split `train`/`val` descritto nelle Sezioni 1–2 (bilanciato per campioni e classi climatiche con seme fisso `val_split_seed: 42`) garantisce `0` tile condivise e `0` `source_csv` condivisi tra training e validazione in tutti i run multi-seed.
+- **Validazione geografica 5-fold sulle 31 aree (`src/kfold.py`)**: le 31 aree `crop >= 60%` (`55.298` finestre) sono partizionate in 5 fold geografici disgiunti bilanciati per campioni e classi climatiche (`6–7` aree / `18,8–21,6%` in validazione per fold, `24–25` aree in training), con audit anti-leakage automatico (`kfold_split.json`: `0` aree condivise tra train e val di ogni fold, copertura esatta 1:1 di tutte le 55.298 finestre in OOF, statistiche `domain_stats` stimate sul solo training di ciascun fold). Pesi dell'ensemble sul simplesso e calibrazione CQR (`by_days`) sono stimati esclusivamente su OOF.
 - **Verifica secondaria spazio-temporale (4 viste + embargo 30 giorni)**: in [`src/spatiotemporal_validation.py`](src/spatiotemporal_validation.py) e [`docs/spatiotemporal_validation.md`](docs/spatiotemporal_validation.md) è implementata una partizione interna al solo `train` (`fitting` vs `val_spatial`, `val_temporal`, `val_combined` con cutoff `2019-01-01` ed embargo verificato di 30 giorni di calendario), corredata da audit anti-leakage (`PASS`). Viene mantenuta come verifica secondaria di robustezza perché il taglio temporale ridurrebbe il training del 44,6% e priverebbe il training dell'unica tile `Dfa` (`34TFP`).
 
 ---
@@ -286,7 +289,7 @@ Il progetto combina **4 famiglie architetturali con *inductive bias* complementa
 
 ## 8. Hyperparameter tuning (val-only)
 
-Prima di consolidare l'addestramento multi-seed delle 4 famiglie è stata eseguita una ricerca sistematica sugli iperparametri tramite [`src/hyperparam_tuning.py`](src/hyperparam_tuning.py) (report completi in [`docs/hyperparam_tuning.md`](docs/hyperparam_tuning.md) e CSV in [`docs/figures/tuning/`](docs/figures/tuning/tuning_val.csv)).
+Prima dell'addestramento 5-fold delle 4 famiglie è stata eseguita una verifica sistematica sugli iperparametri su una singola partizione geografica interna (`train`/`val`) tramite [`src/hyperparam_tuning.py`](src/hyperparam_tuning.py) (report completi in [`docs/hyperparam_tuning.md`](docs/hyperparam_tuning.md) e CSV in [`docs/figures/tuning/`](docs/figures/tuning/tuning_val.csv)).
 
 - **Garanzia anti-leakage**: il modulo chiama `build_dataloaders(cfg, splits=("train", "val"))` e **non apre né valuta mai `id`, `ood_s` o `ood_t`** (verificato staticamente e via test in [`tests/test_hyperparam_tuning.py`](tests/test_hyperparam_tuning.py)).
 - **Disegno a due stadi**:
@@ -295,7 +298,7 @@ Prima di consolidare l'addestramento multi-seed delle 4 famiglie è stata esegui
 - **Esito onesto — il tuning ha validato i default `H0` di `config.yaml`**:
   - Su **`transformer`**, `H0_default` (`val_pinball = 0.01315`) vince già lo Stage A su tutte le alternative (`d_model` 48/96, `dropout` 0.25, `lr` 5e-4).
   - Su **`residual_mlp`** e **`gru_encdec`**, i migliori challenger (`M4_drop02` e `R3_drop015`) ottengono uno scarto medio minuscolo su 3 seed (`-0.000053` e `-0.000059` Pinball), pienamente dentro la deviazione standard tra seed (`< 1σ`); per `gru_encdec`, `R2_hid96` (`0.01352`) peggiora rispetto a `hidden_dim: 64` (`0.01331`), confermando la scelta di capacità ridotta.
-  - Su **`gbdt`**, `G3_minleaf100` (`min_samples_leaf: 100`) migliora `H0` oltre `1σ` sui 3 seed (`0.013770 ± 0.000006` vs `0.013820 ± 0.000006`), ma per soli `-0.000050` Pinball (`~0,36%`). Pertanto `config.yaml` e il bundle `checkpoints/ensemble_4arch/` vengono mantenuti invariati.
+  - Su **`gbdt`**, `G3_minleaf100` (`min_samples_leaf: 100`) migliora `H0` oltre `1σ` sui 3 seed (`0.013770 ± 0.000006` vs `0.013820 ± 0.000006`), ma per soli `-0.000050` Pinball (`~0,36%`). Pertanto i default `H0` di `config.yaml` vengono confermati per l'addestramento 5-fold del bundle finale `checkpoints/ensemble_4arch/`.
 
 ```bash
 # Riproduzione del tuning val-only (solo train/val)
@@ -346,22 +349,22 @@ Il modulo [`src/eval.py`](src/eval.py) carica i checkpoint (`load_model_from_che
 - riporta inoltre `mse`, `rmse`, `mae`, `wmape`, `coverage`, `interval_width`, `crossing_rate`, metriche per `(step, indice)` e `macro_by_area` (media non pesata per area).
 
 ```bash
-# Valutazione da checkpoint in runs/:
+# Valutazione da checkpoint in runs/ (singoli run o ablazioni) e pipeline 5-fold:
 python main.py eval runs/default/best.pt
-python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/linear_weather_seed42/best.pt runs/residual_mlp_seed42/best.pt runs/gru_encdec_seed42/best.pt runs/transformer_seed42/best.pt runs/gbdt_seed42/best.pt
+python main.py eval runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/linear_weather_seed42/best.pt
 python main.py eval runs/*/best.pt --splits val id ood_s ood_t --save-preds --calibrate-cqr
-python main.py eval runs/residual_mlp_seed*/best.pt runs/gru_encdec_seed*/best.pt runs/transformer_seed*/best.pt runs/gbdt_seed*/best.pt --ensemble --ensemble-name ensemble_4arch --calibrate-cqr --save-preds
+python -m src.kfold --eval-only --save-preds
 ```
 
 Opzioni principali di `main.py eval`:
-- `--split-dir NOME=PERCORSO` *(ripetibile)*: associa uno split esterno (es. il test set nascosto) a una cartella di file `.npz`/`.json`, consentendo di valutare checkpoint già salvati senza riaddestrare né modificare `config.yaml` (in alternativa `eval` eredita automaticamente eventuali nuovi split aggiunti a `data.splits` in `config.yaml`). Nota: anche valutando solo uno split esterno, `DATA/train_multi_output_clear_sky/` deve rimanere presente in `DATA/` per caricare `scaler.json` e (con `--calibrate-cqr` / `--cqr-by-days`) le 11 aree interne di `val`; i pattern wildcard sui checkpoint (es. `runs/*_seed*/best.pt`) vengono espansi direttamente in Python e funzionano anche su Windows.
+- `--split-dir NOME=PERCORSO` *(ripetibile)*: associa uno split esterno (es. il test set nascosto) a una cartella di file `.npz`/`.json`, consentendo di valutare checkpoint già salvati senza riaddestrare né modificare `config.yaml` (in alternativa `eval` eredita automaticamente eventuali nuovi split aggiunti a `data.splits` in `config.yaml`). Nota: anche valutando solo uno split esterno, `DATA/train_multi_output_clear_sky/` deve rimanere presente in `DATA/` per caricare `scaler.json` e (con `--calibrate-cqr` / `--cqr-by-days`) la validazione interna; i pattern wildcard sui checkpoint (es. `runs/kfold_5/*_fold*/best.pt`) vengono espansi direttamente in Python e funzionano anche su Windows.
 - `--save-preds`: salva in `<run>/eval/predictions_<split>.npz` le predizioni sulla scala originale insieme a `target_raw`, `target_mask`, `areas`, `climates`, `sample_idx`, `last_obs_raw`, `target_delta_t`, `target_days` e `forecast_date`. `target_days` contiene i giorni effettivi da $t_0$ anche se la configurazione azzera `target_delta_t` come input del modello.
 - `--calibrate-cqr`: stima gli offset conformi CQR $(H=3, C=3)$ **esclusivamente sullo split `val`** (statistica d'ordine esatta $\lceil (n+1)(1-\alpha) \rceil$ con `method="inverted_cdf"`, mediana $q_{0.5}$ invariata, offset $\ge 0$ per non restringere intervalli già calibrati su `val`) e aggiunge il report `<esperimento>+cqr` (`metrics_cqr.json`).
 - `--cqr-by-days`: variante opzionale (attiva la calibrazione CQR senza alterare `--calibrate-cqr` di default) che stima su `val` gli offset $(5, C)$ per fascia di giorni effettivi da $t_0$ (`1–7`, `8–14`, `15–21`, `22–28`, `29+`) e salva `<esperimento>+cqr_days` (`metrics_cqr_days.json` e `predictions_cqr_days_<split>.npz` con `--save-preds`).
 - `--ensemble` / `--ensemble-members` / `--ensemble-name`: combina le predizioni di 2 o più checkpoint mediando quantile per quantile sulla scala originale (preservando $\bar{q}_{0.1} \le \bar{q}_{0.5} \le \bar{q}_{0.9}$).
 - `--splits` / `--device` / `--batch-size` / `--summary-dir` / `--no-mase` / `--no-plots`: personalizzano gli split valutati (default `id ood_s ood_t`), il device di inferenza (`auto`), il batch size, la cartella dei riepiloghi (`runs/eval_summary`) e l'eventuale esclusione di MASE o grafici diagnostici.
 
-> **Nota metodologica sulla CQR:** con sole 31 aree geografiche nel `train` filtrato (6 classi climatiche), ricavare un terzo split disgiunto dedicato alla sola calibrazione impoverirebbe il training geografico o renderebbe rumorosa la stima CQR. Riusare le 11 aree di `val` tra early stopping, selezione e CQR evita questo sacrificio con zero test leakage, accettando un lieve ottimismo teorico sugli offset conformi (empiricamente modesto: su `id` la copertura dell'ensemble resta al `78,0%`).
+> **Nota metodologica sulla CQR:** nella 5-fold CV geografica sulle 31 aree `crop >= 60%`, gli offset conformi standard per passo (e i pesi sul simplesso tra famiglie) sono stimati su **tutte le 55.298 finestre Out-Of-Fold**, dove ciascuna area è predetta esclusivamente dal fold che non l'ha vista in addestramento. Questo garantisce zero *test leakage*, piena copertura geografica e climatica nella calibrazione e 5× più campioni rispetto a un singolo split di validazione (su `id` la copertura dell'ensemble finale raggiunge il `78,3%`). La variante esplorativa per fascia di giorni (`--cqr-by-days`) è analizzata separatamente in [`docs/cqr_days.md`](docs/cqr_days.md) e non è attivata nel bundle ufficiale.
 
 **Grafici diagnostici dei checkpoint (`eval/plots/`):**
 
@@ -377,7 +380,7 @@ Il MAE per gruppo è calcolato sulla scala originale, sui target validi dei tre 
 
 ### 9.3 Riproduzione completa (end-to-end)
 
-Poiché `runs/` non è versionata in Git, i comandi seguenti permettono di ri-addestrare da zero le baseline, i 12 modelli delle 4 famiglie (3 neurali + GBDT × 3 seed con `config.yaml`) e riprodurre integralmente la tabella dei risultati della Sezione 9.4 e l'ensemble finale `ensemble_4arch+cqr` *(se i checkpoint `best.pt` sono già presenti in `runs/`, è possibile eseguire direttamente il passo 3 o 4)*:
+Poiché `runs/` non è versionata in Git, i comandi seguenti permettono di ri-addestrare da zero le baseline, eseguire la 5-fold CV geografica sui 20 modelli delle 4 famiglie (4 architetture × 5 fold sulle 31 aree `crop >= 60%`), esportare il bundle finale in `checkpoints/ensemble_4arch/` e valutare un dataset esterno:
 
 ```bash
 # 0. (Opzionale) Verifica iperparametri val-only (vedi Sezione 8 e docs/hyperparam_tuning.md)
@@ -388,108 +391,70 @@ python main.py train --model persistence --name persistence
 python main.py train --model probabilistic_persistence --name probabilistic_persistence
 python main.py train --model linear_weather --seed 42 --name linear_weather_seed42
 
-# 2. Modelli multi-seed (4 famiglie x 3 seed, validazione fissa su val_split_seed=42)
-python main.py train --model residual_mlp --seed 42 --name residual_mlp_seed42
-python main.py train --model residual_mlp --seed 43 --name residual_mlp_seed43
-python main.py train --model residual_mlp --seed 44 --name residual_mlp_seed44
+# 2. Audit della partizione 5-fold geografica sulle 31 aree (zero leakage)
+python -m src.kfold --audit-only
 
-python main.py train --model gru_encdec --seed 42 --name gru_encdec_seed42
-python main.py train --model gru_encdec --seed 43 --name gru_encdec_seed43
-python main.py train --model gru_encdec --seed 44 --name gru_encdec_seed44
+# 3. Addestramento 5-fold (4 famiglie × 5 fold = 20 modelli), ottimizzazione pesi OOF,
+#    calibrazione CQR OOF (per passo ufficiale), valutazione ed export del bundle
+python -m src.kfold --save-preds --export-bundle checkpoints/ensemble_4arch
 
-python main.py train --model transformer --seed 42 --name transformer_seed42
-python main.py train --model transformer --seed 43 --name transformer_seed43
-python main.py train --model transformer --seed 44 --name transformer_seed44
-
-python main.py train --model gbdt --seed 42 --name gbdt_seed42
-python main.py train --model gbdt --seed 43 --name gbdt_seed43
-python main.py train --model gbdt --seed 44 --name gbdt_seed44
-
-# 3. Valutazione completa, calibrazione CQR (solo su val) ed ensemble a 12 modelli (4 famiglie)
-python main.py eval \
-  runs/persistence/best.pt runs/probabilistic_persistence/best.pt runs/linear_weather_seed42/best.pt \
-  runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
-  runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
-  runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
-  runs/gbdt_seed42/best.pt runs/gbdt_seed43/best.pt runs/gbdt_seed44/best.pt \
-  --splits val id ood_s ood_t --calibrate-cqr --save-preds \
-  --summary-dir runs/eval_summary_4arch \
-  --ensemble-members \
-    runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
-    runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
-    runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
-    runs/gbdt_seed42/best.pt runs/gbdt_seed43/best.pt runs/gbdt_seed44/best.pt \
-  --ensemble-name ensemble_4arch
-
-# 4. Valutazione del modello finale (ensemble_4arch+cqr) sullo split nascosto
-#    Opzione A (consigliata, richiede solo il path del dataset grazie a checkpoints/ensemble_4arch/):
+# 4. Valutazione del bundle finale sullo split nascosto (richiede solo il percorso del dataset)
 python main.py test /percorso/del/dataset
-#    Opzione B (da checkpoint locali in runs/; vedi nota su --split-dir in Sezione 9.2):
-python main.py eval \
-  runs/residual_mlp_seed42/best.pt runs/residual_mlp_seed43/best.pt runs/residual_mlp_seed44/best.pt \
-  runs/gru_encdec_seed42/best.pt runs/gru_encdec_seed43/best.pt runs/gru_encdec_seed44/best.pt \
-  runs/transformer_seed42/best.pt runs/transformer_seed43/best.pt runs/transformer_seed44/best.pt \
-  runs/gbdt_seed42/best.pt runs/gbdt_seed43/best.pt runs/gbdt_seed44/best.pt \
-  --splits test --split-dir test=DATA/test_hidden --calibrate-cqr --ensemble \
-  --ensemble-name ensemble_4arch --summary-dir runs/eval_summary_test
 ```
 
 ### 9.4 Risultati ufficiali su 31 aree
 
-*(Configurazione: 31 aree `crop >= 60%`, val 20%, `F = 27`, `clean_history_weather: true`, `sample_weight_by: area / 0.5`, multi-seed `42/43/44`.)*
+*(Configurazione: 31 aree `crop >= 60%`, 5-fold geografica bilanciata ~80/20 per fold, `F = 27`, `clean_history_weather: true`, `sample_weight_by: area / 0.5`, pesi simplesso e CQR stimati esclusivamente su tutte le 55.298 finestre Out-Of-Fold.)*
 
-Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([`src/metrics.py`](src/metrics.py), dettaglio completo generato in `runs/eval_summary_4arch/summary.md` e `summary.csv`). Per le 4 famiglie (`residual_mlp`, `gru_encdec`, `transformer`, `gbdt`) sono riportate media ± deviazione standard campionaria (`ddof=1`) su 3 seed (`42, 43, 44`) con calibrazione CQR stimata esclusivamente su `val`, confrontate con le baseline (`persistence`, `probabilistic_persistence`, `linear_weather+cqr`), con l'ensemble delle 3 famiglie neurali (`ensemble_3seeds+cqr`, 9 modelli) e con l'ensemble finale a 4 famiglie (`ensemble_4arch+cqr`, 12 modelli).
+Tutte le metriche seguenti sono calcolate con lo script ufficiale dei docenti ([`src/metrics.py`](src/metrics.py), dettaglio completo generato in `runs/kfold_5/summary.md` e `summary.csv`). Le 4 famiglie (`residual_mlp`, `gru_encdec`, `transformer`, `gbdt`) sono valutate ciascuna come ensemble sui 5 fold con calibrazione CQR OOF standard per passo (`+cqr`), confrontate con le baseline (`persistence`, `probabilistic_persistence`, `linear_weather+cqr`) e con l'ensemble finale a 4 famiglie × 5 fold (`ensemble_4arch_kfold5_weighted+cqr`, 20 modelli).
 
 | Modello | Split | RMSE | MAE | WMAPE | MASE | Pinball | CRPS | Copertura 80% |
 |---|---|---|---|---|---|---|---|---|
-| `persistence` | `val` | 0.0951 | 0.0564 | 0.1376 | 1.000 | 0.0282 | 0.0451 | 0.000 |
 | `persistence` | `id` | 0.1176 | 0.0693 | 0.1593 | 1.000 | 0.0346 | 0.0554 | 0.000 |
 | `persistence` | `ood_s` | 0.1506 | 0.0920 | 0.2036 | 1.000 | 0.0460 | 0.0736 | 0.000 |
 | `persistence` | `ood_t` | 0.1221 | 0.0729 | 0.1683 | 1.000 | 0.0365 | 0.0583 | 0.000 |
-| `probabilistic_persistence` | `val` | 0.0948 | 0.0560 | 0.1366 | 0.993 | 0.0206 | 0.0359 | 0.814 |
 | `probabilistic_persistence` | `id` | 0.1184 | 0.0694 | 0.1596 | 1.002 | 0.0257 | 0.0447 | 0.750 |
 | `probabilistic_persistence` | `ood_s` | 0.1517 | 0.0923 | 0.2041 | 1.003 | 0.0345 | 0.0599 | 0.679 |
 | `probabilistic_persistence` | `ood_t` | 0.1228 | 0.0731 | 0.1686 | 1.002 | 0.0271 | 0.0471 | 0.742 |
-| `linear_weather+cqr` *(seed 42)* | `val` | 0.0787 | 0.0505 | 0.1236 | 0.893 | 0.0177 | 0.0313 | 0.809 |
 | `linear_weather+cqr` *(seed 42)* | `id` | 0.0944 | 0.0604 | 0.1390 | 0.870 | 0.0213 | 0.0376 | 0.759 |
 | `linear_weather+cqr` *(seed 42)* | `ood_s` | 0.1214 | 0.0781 | 0.1728 | 0.847 | 0.0281 | 0.0493 | 0.687 |
 | `linear_weather+cqr` *(seed 42)* | `ood_t` | 0.0991 | 0.0630 | 0.1455 | 0.862 | 0.0223 | 0.0393 | 0.747 |
-| `residual_mlp+cqr` *(3 seed)* | `val` | 0.0672±0.0006 | 0.0403±0.0005 | 0.0988±0.0012 | 0.714±0.008 | 0.0133±0.0001 | 0.0240±0.0002 | 0.800±0.000 |
-| `residual_mlp+cqr` *(3 seed)* | `id` | 0.0865±0.0005 | 0.0529±0.0003 | 0.1216±0.0007 | 0.763±0.005 | 0.0176±0.0001 | 0.0317±0.0002 | 0.780±0.006 |
-| `residual_mlp+cqr` *(3 seed)* | `ood_s` | 0.1138±0.0025 | 0.0701±0.0012 | 0.1550±0.0026 | 0.761±0.014 | 0.0234±0.0005 | 0.0421±0.0008 | 0.757±0.009 |
-| `residual_mlp+cqr` *(3 seed)* | `ood_t` | 0.0947±0.0016 | 0.0577±0.0010 | 0.1331±0.0021 | 0.791±0.013 | 0.0195±0.0004 | 0.0349±0.0006 | 0.747±0.009 |
-| `gru_encdec+cqr` *(3 seed)* | `val` | 0.0682±0.0011 | 0.0405±0.0006 | 0.0992±0.0014 | 0.716±0.010 | 0.0134±0.0002 | 0.0241±0.0003 | 0.802±0.003 |
-| `gru_encdec+cqr` *(3 seed)* | `id` | 0.0878±0.0004 | 0.0528±0.0004 | 0.1214±0.0010 | 0.761±0.005 | 0.0178±0.0001 | 0.0319±0.0002 | 0.767±0.005 |
-| `gru_encdec+cqr` *(3 seed)* | `ood_s` | 0.1138±0.0016 | 0.0700±0.0010 | 0.1550±0.0021 | 0.760±0.010 | 0.0238±0.0003 | 0.0425±0.0005 | 0.731±0.004 |
-| `gru_encdec+cqr` *(3 seed)* | `ood_t` | 0.0940±0.0005 | 0.0571±0.0004 | 0.1317±0.0009 | 0.782±0.005 | 0.0194±0.0001 | 0.0347±0.0002 | 0.748±0.007 |
-| `transformer+cqr` *(3 seed)* | `val` | 0.0672±0.0003 | 0.0398±0.0004 | 0.0975±0.0009 | 0.705±0.006 | 0.0132±0.0001 | 0.0238±0.0002 | 0.800±0.000 |
-| `transformer+cqr` *(3 seed)* | `id` | 0.0883±0.0004 | 0.0531±0.0002 | 0.1221±0.0005 | 0.766±0.003 | 0.0179±0.0001 | 0.0321±0.0001 | 0.765±0.011 |
-| `transformer+cqr` *(3 seed)* | `ood_s` | 0.1153±0.0004 | 0.0703±0.0005 | 0.1554±0.0011 | 0.763±0.005 | 0.0239±0.0001 | 0.0427±0.0002 | 0.732±0.008 |
-| `transformer+cqr` *(3 seed)* | `ood_t` | 0.0963±0.0007 | 0.0583±0.0005 | 0.1345±0.0011 | 0.799±0.006 | 0.0199±0.0003 | 0.0355±0.0004 | 0.738±0.012 |
-| `gbdt+cqr` *(3 seed)* | `val` | 0.0706±0.0001 | 0.0411±0.0000 | 0.1005±0.0001 | 0.726±0.001 | 0.0137±0.0000 | 0.0246±0.0000 | 0.800±0.000 |
-| `gbdt+cqr` *(3 seed)* | `id` | 0.0885±0.0001 | 0.0529±0.0000 | 0.1217±0.0001 | 0.762±0.001 | 0.0178±0.0000 | 0.0319±0.0001 | 0.777±0.000 |
-| `gbdt+cqr` *(3 seed)* | `ood_s` | 0.1171±0.0001 | 0.0709±0.0000 | 0.1571±0.0000 | 0.770±0.000 | 0.0241±0.0000 | 0.0432±0.0000 | 0.732±0.000 |
-| `gbdt+cqr` *(3 seed)* | `ood_t` | 0.0949±0.0001 | 0.0567±0.0000 | 0.1310±0.0001 | 0.776±0.000 | 0.0192±0.0000 | 0.0344±0.0000 | 0.765±0.001 |
-| `ensemble_3seeds+cqr` *(9 mod.)* | `val` | **0.0656** | **0.0388** | **0.0951** | **0.687** | **0.0128** | **0.0231** | **0.803** |
-| `ensemble_3seeds+cqr` *(9 mod.)* | `id` | 0.0846 | 0.0508 | 0.1168 | 0.732 | 0.0170 | 0.0305 | **0.780** |
-| `ensemble_3seeds+cqr` *(9 mod.)* | `ood_s` | **0.1093** | 0.0669 | 0.1481 | 0.727 | **0.0224** | 0.0403 | **0.753** |
-| `ensemble_3seeds+cqr` *(9 mod.)* | `ood_t` | 0.0921 | 0.0556 | 0.1283 | 0.762 | 0.0188 | 0.0337 | 0.753 |
-| **`ensemble_4arch+cqr`** *(12 mod.)* | **`val`** | 0.0661 | 0.0389 | 0.0952 | 0.688 | **0.0128** | **0.0231** | 0.802 |
-| **`ensemble_4arch+cqr`** *(12 mod.)* | **`id`** | **0.0845** | **0.0505** | **0.1161** | **0.728** | **0.0168** | **0.0303** | **0.780** |
-| **`ensemble_4arch+cqr`** *(12 mod.)* | **`ood_s`** | 0.1095 | **0.0668** | **0.1480** | **0.725** | **0.0224** | **0.0402** | 0.750 |
-| **`ensemble_4arch+cqr`** *(12 mod.)* | **`ood_t`** | **0.0916** | **0.0550** | **0.1269** | **0.753** | **0.0185** | **0.0332** | **0.756** |
+| `residual_mlp_kfold5+cqr` *(5 fold)* | `oof` | 0.0682 | 0.0407 | 0.1027 | 0.720 | 0.0136 | 0.0244 | 0.800 |
+| `residual_mlp_kfold5+cqr` *(5 fold)* | `id` | 0.0840 | 0.0509 | 0.1169 | 0.735 | 0.0169 | 0.0305 | **0.790** |
+| `residual_mlp_kfold5+cqr` *(5 fold)* | `ood_s` | 0.1095 | 0.0670 | 0.1481 | 0.727 | 0.0223 | 0.0401 | **0.767** |
+| `residual_mlp_kfold5+cqr` *(5 fold)* | `ood_t` | 0.0923 | 0.0552 | 0.1272 | 0.756 | 0.0185 | 0.0333 | 0.765 |
+| `gru_encdec_kfold5+cqr` *(5 fold)* | `oof` | 0.0684 | 0.0407 | 0.1026 | 0.719 | 0.0136 | 0.0245 | 0.800 |
+| `gru_encdec_kfold5+cqr` *(5 fold)* | `id` | 0.0852 | 0.0507 | 0.1164 | 0.731 | 0.0170 | 0.0306 | 0.783 |
+| `gru_encdec_kfold5+cqr` *(5 fold)* | `ood_s` | 0.1097 | 0.0672 | 0.1487 | 0.730 | 0.0227 | 0.0407 | 0.745 |
+| `gru_encdec_kfold5+cqr` *(5 fold)* | `ood_t` | 0.0922 | 0.0555 | 0.1279 | 0.761 | 0.0188 | 0.0337 | 0.757 |
+| `transformer_kfold5+cqr` *(5 fold)* | `oof` | 0.0686 | 0.0406 | 0.1024 | 0.718 | 0.0135 | 0.0244 | 0.800 |
+| `transformer_kfold5+cqr` *(5 fold)* | `id` | 0.0841 | 0.0505 | 0.1158 | 0.728 | 0.0168 | 0.0303 | 0.788 |
+| `transformer_kfold5+cqr` *(5 fold)* | `ood_s` | 0.1103 | 0.0671 | 0.1483 | 0.729 | 0.0225 | 0.0405 | 0.754 |
+| `transformer_kfold5+cqr` *(5 fold)* | `ood_t` | 0.0925 | 0.0554 | 0.1278 | 0.760 | 0.0187 | 0.0335 | 0.765 |
+| `gbdt_kfold5+cqr` *(5 fold)* | `oof` | 0.0719 | 0.0418 | 0.1053 | 0.739 | 0.0140 | 0.0252 | 0.800 |
+| `gbdt_kfold5+cqr` *(5 fold)* | `id` | 0.0879 | 0.0522 | 0.1200 | 0.752 | 0.0175 | 0.0315 | 0.781 |
+| `gbdt_kfold5+cqr` *(5 fold)* | `ood_s` | 0.1147 | 0.0692 | 0.1531 | 0.752 | 0.0234 | 0.0420 | 0.741 |
+| `gbdt_kfold5+cqr` *(5 fold)* | `ood_t` | 0.0932 | 0.0555 | 0.1281 | 0.760 | 0.0187 | 0.0335 | **0.774** |
+| `ensemble_4arch_kfold5_uniform+cqr` *(20 mod.)* | `oof` | 0.0667 | 0.0392 | 0.0990 | 0.694 | **0.0130** | **0.0235** | 0.800 |
+| `ensemble_4arch_kfold5_uniform+cqr` *(20 mod.)* | `id` | **0.0829** | **0.0494** | **0.1136** | **0.713** | **0.0164** | **0.0296** | 0.782 |
+| `ensemble_4arch_kfold5_uniform+cqr` *(20 mod.)* | `ood_s` | 0.1070 | **0.0653** | 0.1445 | **0.709** | **0.0218** | **0.0392** | 0.753 |
+| `ensemble_4arch_kfold5_uniform+cqr` *(20 mod.)* | `ood_t` | **0.0901** | **0.0538** | **0.1242** | **0.738** | **0.0181** | **0.0325** | 0.763 |
+| **`ensemble_4arch_kfold5_weighted+cqr`** *(bundle finale, 20 mod.)* | **`oof`** | **0.0666** | **0.0392** | **0.0989** | **0.693** | **0.0130** | **0.0235** | **0.800** |
+| **`ensemble_4arch_kfold5_weighted+cqr`** *(bundle finale, 20 mod.)* | **`id`** | **0.0829** | **0.0494** | **0.1136** | **0.713** | **0.0164** | **0.0296** | 0.783 |
+| **`ensemble_4arch_kfold5_weighted+cqr`** *(bundle finale, 20 mod.)* | **`ood_s`** | **0.1069** | **0.0653** | **0.1444** | **0.709** | **0.0218** | **0.0392** | 0.753 |
+| **`ensemble_4arch_kfold5_weighted+cqr`** *(bundle finale, 20 mod.)* | **`ood_t`** | 0.0902 | 0.0539 | 0.1243 | **0.738** | **0.0181** | **0.0325** | 0.762 |
 
-**Dettaglio per indice di `ensemble_4arch+cqr` (MAE / MASE / CRPS):**
-- **`val`**: NDVI `0.0430 / 0.689 / 0.0254`, GNDVI `0.0331 / 0.663 / 0.0197`, EVI `0.0405 / 0.711 / 0.0241`
-- **`id`**: NDVI `0.0554 / 0.746 / 0.0331`, GNDVI `0.0438 / 0.715 / 0.0265`, EVI `0.0524 / 0.724 / 0.0314`
-- **`ood_s`**: NDVI `0.0706 / 0.741 / 0.0422`, GNDVI `0.0571 / 0.707 / 0.0346`, EVI `0.0727 / 0.728 / 0.0438`
-- **`ood_t`**: NDVI `0.0593 / 0.768 / 0.0357`, GNDVI `0.0481 / 0.739 / 0.0293`, EVI `0.0575 / 0.751 / 0.0347`
+**Dettaglio per indice del bundle finale `ensemble_4arch_kfold5_weighted+cqr` (MAE / MASE / CRPS):**
+- **`oof`** *(55.298 finestre, 31 aree)*: NDVI `0.0432 / 0.699 / 0.0258`, GNDVI `0.0347 / 0.673 / 0.0208`, EVI `0.0398 / 0.708 / 0.0238`
+- **`id`**: NDVI `0.0542 / 0.731 / 0.0323`, GNDVI `0.0432 / 0.706 / 0.0261`, EVI `0.0509 / 0.703 / 0.0305`
+- **`ood_s`**: NDVI `0.0689 / 0.723 / 0.0411`, GNDVI `0.0561 / 0.695 / 0.0339`, EVI `0.0707 / 0.708 / 0.0425`
+- **`ood_t`**: NDVI `0.0580 / 0.752 / 0.0348`, GNDVI `0.0475 / 0.731 / 0.0289`, EVI `0.0560 / 0.732 / 0.0337`
 
 **Principali evidenze:**
-- **Progressione lineare → non lineare → ensemble:** `linear_weather+cqr` (`runs/eval_summary_4arch/summary.md`) riduce la MASE rispetto alla persistenza al `0.847–0.893` (Pinball `0.0177–0.0281`), dimostrando che una parte reale del segnale è lineare, ma tutte le architetture non lineari guadagnano un ulteriore `~0,08–0,18` di MASE (`0.705–0.799`), fino a `ensemble_4arch+cqr` (copertura `ood_s` `68,7% → 75,0%`).
-- **Complementarità tra 4 famiglie (3 reti neurali + GBDT):** a singolo modello, `transformer` guida su `val` (`MASE 0.705`), **`gbdt` guida su `ood_t`** (`MASE 0.776`, `CRPS 0.0344`, copertura `76,5%`, davanti a `gru_encdec` `0.782`), mentre su `id` e `ood_s` le tre famiglie neurali guidano leggermente su `gbdt` (`0.760–0.766` vs `0.762 / 0.770`) con `residual_mlp` forte in copertura (`0.780 / 0.757`). L'inclusione del 4° paradigma (`gbdt`) in `ensemble_4arch+cqr` migliora significativamente `ensemble_3seeds+cqr` su **`ood_t`** (`MASE 0.762 → 0.753`, `CRPS 0.0337 → 0.0332`, copertura `75,3% → 75,6%`, IC 95% oltre zero su tutte e tre le metriche) e su **`id`** (`MASE 0.732 → 0.728`, `CRPS 0.0305 → 0.0303`), e migliora `CRPS` anche su `ood_s` (`0.0403 → 0.0402`, a fronte di un lieve calo di copertura `−0,28 pp`, `75,3% → 75,0%`), battendo ogni singola famiglia di `−0,021` / `−0,043` MASE (IC 95% bootstrap per area in [`docs/bootstrap_ci.md`](docs/bootstrap_ci.md)).
-- `ensemble_4arch+cqr` batte la persistenza del **24,7–27,5% su MASE sui test** (`0.725–0.753`; `31,2%` su `val`) e riduce Pinball (`31,5–35,2%`) e CRPS (`29,5–32,9%`) rispetto a `probabilistic_persistence` su tutti e 4 gli split.
-- La calibrazione **CQR** stimata su `val` mantiene la mediana e la MASE invariate. La copertura di `ensemble_4arch+cqr` raggiunge l'80,2% su `val` e aumenta di 2,0 punti percentuali su `id`, `ood_s` e `ood_t` (`76,0%→78,0%`, `73,0%→75,0%`, `73,6%→75,6%`). La copertura resta sotto il livello nominale negli orizzonti lunghi e nei cali marcati del NDVI.
+- **Progressione lineare → non lineare → ensemble 5-fold:** `linear_weather+cqr` riduce la MASE rispetto alla persistenza a `0.847–0.870` (Pinball `0.0213–0.0281`), dimostrando che una parte reale del segnale è lineare; le 4 famiglie non lineari su 5 fold scendono a `0.728–0.761`, fino al bundle finale `ensemble_4arch_kfold5_weighted+cqr` (`MASE 0.713 / 0.709 / 0.738`, copertura `ood_s` `68,7% → 75,3%`).
+- **Complementarità tra 4 famiglie (pesi OOF sul simplesso):** l'ottimizzazione su tutte le 55.298 finestre OOF assegna pesi ben distribuiti a tutte e quattro le famiglie (`residual_mlp 28,7%`, `transformer 26,2%`, `gru_encdec 24,1%`, `gbdt 21,0%`). Ogni singola famiglia eccelle su aspetti diversi (`transformer` guida su `oof`/`id`, `residual_mlp` su `ood_s`/`ood_t` in MASE e copertura, `gbdt` ha la copertura migliore su `ood_t` al `77,4%`), e l'ensemble a 4 famiglie supera significativamente **ogni singola famiglia** su tutti e tre gli split di test di `−0,015 / −0,043` MASE (IC 95% bootstrap per area in [`docs/bootstrap_ci.md`](docs/bootstrap_ci.md)).
+- **`ensemble_4arch_kfold5_weighted+cqr`** batte la persistenza del **26,2–29,1% su MASE** sui test (`0.709–0.738`; `30,7%` su `oof`) e riduce Pinball (`33,2–36,8%`) e CRPS (`31,0–34,6%`) rispetto a `probabilistic_persistence` su tutti gli split, con IC 95% che esclude lo zero su MASE, CRPS **e copertura 80%** su `id`, `ood_s` e `ood_t`.
+- **Calibrazione CQR OOF per passo (`+cqr`):** stimata su tutte le 55.298 finestre OOF (31 aree), mantiene la mediana e la MASE invariate, porta la copertura OOF all'`80,0%` e aumenta la copertura sui test di `+1,7 / +2,0` punti percentuali (`76,3%→78,3%` `id`, `73,6%→75,3%` `ood_s`, `74,3%→76,2%` `ood_t`). La variante esplorativa per fascia di giorni (`--cqr-by-days`) è documentata separatamente in [`docs/cqr_days.md`](docs/cqr_days.md) senza essere attivata nel bundle ufficiale.
 
 ---
 
@@ -504,32 +469,26 @@ Tutte le tabelle complete e l'analisi dettagliata sulla configurazione finale `F
 - **Codifica temporale continua (`add_delta_t: false`)**: terzo contributo su `val` (`0.704 → 0.732`) e `id` (`0.768 → 0.782`, oltre IC 95% bootstrap), mentre su OOD a singolo seed gli scarti piccoli rientrano nella varianza tra seed di `residual_mlp_seed42`.
 - **Vento, residualità, coupling, Weather QC e pesatura per area**: su `val` (unico split di model selection) reintrodurre `wind` (`0.727`), forzare `coupling_01` (`0.732`), togliere la residualità (`0.721`) o usare la pesatura piena `area_weight_10` (`0.727`) peggiora chiaramente il riferimento `residual_mlp_seed42` (`0.704`, `CRPS 0.0237`), mentre `no_area_weight` (`0.710`, pesatura temperata `γ = 0.5` sostanzialmente neutra entro la std 3-seed `±0.008`) e `no_weather_qc` / `weather_qc_clip` (`0.705`, [`docs/weather_qc.md`](docs/weather_qc.md)) risultano sostanzialmente neutri. Sui test split `γ = 0.5` non migliora la MASE rispetto a `γ = 0` (ablation a singolo seed, §2.4), e `γ = 1.0` è l'unico valore chiaramente peggiore anche sulle viste spazio-temporali (§2.6).
 - **Gating GLU nel Transformer (verificato anche post-CQR)**: su `F = 27` `use_gating: true` migliora la MASE su **tutti e 4 gli split** (`val 0.698` vs `0.711`, `id 0.767` vs `0.781`, `ood_s 0.757` vs `0.769`, `ood_t 0.806` vs `0.810`, con IC 95% oltre zero su `id` e `ood_s`) e il CRPS post-CQR su `val`/`id`/`ood_s` (`0.0235/0.0322/0.0425` vs `0.0240/0.0327/0.0429`), mentre `no_gating` ha intervalli leggermente più larghi (`+0.6/+1.8` pp post-CQR).
-- **Scomposizione dell'ensemble (multi-seed vs multi-architettura su `F = 27`)**: a parità di modelli su singolo seed, la diversità architetturale (`ens_multiarch_seed42+cqr` a 3 modelli e `ens_multiarch4_seed42+cqr` a 4 modelli con `gbdt`: `MASE` `0.727 / 0.723 / 0.757`, `val 0.681`) supera nettamente tutti gli ensemble mono-architettura a 3 seed su tutti e 4 gli split (`0.745–0.760` `id`, `0.742–0.768` `ood_s`, `0.768–0.782` `ood_t`); combinare i due effetti nelle 4 famiglie × 3 seed (`ensemble_4arch+cqr`, 12 modelli: `0.728 / 0.725 / 0.753`, `CRPS 0.0303 / 0.0402 / 0.0332`) ottiene il miglior risultato su `ood_t`, guadagna copertura su tutti e tre i test split rispetto al solo `seed 42` (`+0,5 / +0,5 / +0,7 pp`) ed elimina la dipendenza dal singolo seed, restando entro `0.001–0.002` MASE su `id` e `ood_s`.
+- **Scomposizione dell'ensemble (multi-seed vs multi-architettura su `F = 27`)**: a parità di modelli su singolo seed, la diversità architetturale (`ens_multiarch_seed42+cqr` a 3 modelli e `ens_multiarch4_seed42+cqr` a 4 modelli con `gbdt`: `MASE` `0.727 / 0.723 / 0.757`, `val 0.681`) supera nettamente tutti gli ensemble mono-architettura a 3 seed su tutti e 4 gli split (`0.745–0.760` `id`, `0.742–0.768` `ood_s`, `0.768–0.782` `ood_t`). Estendendo le 4 famiglie alla **5-fold CV geografica** sulle 31 aree (`ensemble_4arch_kfold5_weighted+cqr`, 20 modelli, pesi sul simplesso e CQR standard per passo stimati su 55.298 finestre OOF), si raggiunge `MASE 0.713 / 0.709 / 0.738` e `CRPS 0.0296 / 0.0392 / 0.0325`, superando significativamente ogni singola famiglia su tutti gli split di test.
 
 ---
 
 ## 11. Analisi degli errori, profilo per area e limiti
 
-L'analisi diagnostica e la verifica statistica sull'ensemble finale (`ensemble_4arch+cqr`) sono documentate in [`docs/error_analysis.md`](docs/error_analysis.md), [`docs/cqr_days.md`](docs/cqr_days.md) e [`docs/bootstrap_ci.md`](docs/bootstrap_ci.md), e si riproducono dopo la valutazione con `--calibrate-cqr --save-preds`:
+L'analisi diagnostica e la verifica statistica sull'ensemble finale (`ensemble_4arch_kfold5_weighted+cqr`, 20 modelli) sono documentate in [`docs/error_analysis.md`](docs/error_analysis.md), [`docs/cqr_days.md`](docs/cqr_days.md) (variante esplorativa per fascia di giorni) e [`docs/bootstrap_ci.md`](docs/bootstrap_ci.md), e si riproducono dopo `python -m src.kfold --eval-only --save-preds`:
 
 ```bash
 # Diagnostica errori per giorni effettivi, regime NDVI, cali > 0.20 e stagione
-python -m src.error_analysis runs/eval_summary_4arch/ensemble_4arch --output-dir docs/figures/error_analysis
+python -m src.error_analysis runs/kfold_5/ensemble_4arch_kfold5_weighted --output-dir docs/figures/error_analysis
 
 # Vista per singola area e profilo latitudinale su ood_s
-python -m src.area_analysis runs/eval_summary_4arch/ensemble_4arch --split ood_s --output-dir docs/figures/area_analysis
-
-# Confronto esplorativo CQR per passo vs per fascia di giorni effettivi (stimato su val)
-python -m src.cqr_days runs/eval_summary_4arch/ensemble_4arch --gammas 0.5 1.0 --output-dir docs/figures/cqr_days
-
-# Intervalli di confidenza cluster bootstrap per area (2.000 repliche)
-python -m src.bootstrap_ci --output-dir docs/figures/bootstrap_ci
+python -m src.area_analysis runs/kfold_5/ensemble_4arch_kfold5_weighted --split ood_s --output-dir docs/figures/area_analysis
 ```
 
 Senza `--output-dir` i file di `error_analysis` vengono scritti in `<cartella>/error_analysis_cqr/` (usa `--raw` per i file `predictions_<split>.npz`). Il CSV riporta metriche e conteggi per indice, passo, giorni effettivi, regime di NDVI iniziale (con le soglie della [Domain EDA](docs/domain_eda.md)) e stagione della data $t_0$, anche per singolo anno.
 
 **Evidenze principali e limiti emersi:**
-- **Orizzonti lunghi**: su `ood_s`, tra `1–7` e `29+` giorni da $t_0$ il MAE NDVI sale da `0.0501` a `0.1098` e la copertura scende da `76,1%` a `72,1%` (a parità di giorni effettivi il MAE resta più alto dell'`8–30%` rispetto a `id`, ma la MASE relativa alla persistenza resta simile: `0.741` vs `0.746`).
-- **Profilo latitudinale su `ood_s`**: l'ensemble batte la persistenza in **tutte e 50 le fasce latitudinali** (`MASE < 1.0`, mediana `0.739`), ma il degrado maggiore si concentra alle alte latitudini boreali poco rappresentate (`>= 58°N`, `2,3%` delle finestre: MAE `0.1342`, MASE `0.849`, copertura `55,4%`).
-- **Cali bruschi non anticipabili**: nei cali osservati di NDVI `> 0.20` rispetto a $t_0$ (es. sfalci o stress improvvisi, selezionati a posteriori), il valore osservato cade sotto $q_{0.1}$ nel `65,1%` dei casi su `ood_s` (`73,3%` su `ood_t`).
-- **Analisi esplorativa `--cqr-by-days`**: una CQR con offset per fascia di giorni effettivi, stimata solo su `val`, porta la copertura oltre i 29 giorni da `70,9%` a `76,5%` su `ood_s` e da `68,8%` a `74,9%` su `ood_t`, con interval score e CRPS migliori su tutti gli split di test (`main.py eval --cqr-by-days` scrive `metrics_cqr_days.json` senza alterare `--calibrate-cqr`). Poiché la variante è stata individuata dopo aver analizzato gli errori sui test, i risultati ufficiali del progetto restano quelli della CQR per passo ([`docs/cqr_days.md`](docs/cqr_days.md)).
+- **Orizzonti lunghi**: su `ood_s`, tra `1–7` e `29+` giorni da $t_0$ il MAE NDVI sale da `0.0494` a `0.1052` e la copertura NDVI scende da `77,4%` a `73,2%` (media sui 3 indici oltre 29 giorni: `75,2%` su `id`, `72,3%` su `ood_s`, `70,7%` su `ood_t`).
+- **Profilo latitudinale su `ood_s`**: l'ensemble batte la persistenza in **tutte e 50 le fasce latitudinali** (`MASE < 1.0`, mediana `0.721`, IQR `0.692–0.769`), con il degrado residuo concentrato nella fascia boreale (`>= 58°N`, `2,3%` delle finestre: MAE `0.1263`, MASE `0.799`, copertura `58,6%`).
+- **Cali bruschi non anticipabili**: nei cali osservati di NDVI `> 0.20` rispetto a $t_0$ (es. sfalci o stress improvvisi, selezionati a posteriori), il valore osservato cade sotto $q_{0.1}$ nel `62,5%` dei casi su `ood_s` (`71,7%` su `ood_t`).
+- **Analisi esplorativa CQR per fascia di giorni**: in [`docs/cqr_days.md`](docs/cqr_days.md) gli offset per fascia di giorni (`--cqr-by-days`, stimati su OOF) recuperano `+2,5/+2,8 pp` di copertura oltre i 29 giorni, ma la variante resta esplorativa e non attivata nel bundle ufficiale.

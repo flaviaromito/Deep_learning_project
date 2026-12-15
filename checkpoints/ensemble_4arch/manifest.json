@@ -1,42 +1,73 @@
 {
   "format_version": 1,
-  "ensemble_name": "ensemble_4arch",
+  "ensemble_name": "ensemble_4arch_kfold5_weighted",
   "scaler_file": "scaler.json",
   "quantiles": [
     0.1,
     0.5,
     0.9
   ],
+  "cqr_mode": "per_step",
   "cqr_offsets": [
     [
-      0.0,
-      0.0,
-      0.0
+      0.0009349951926026501,
+      0.0012571991623511192,
+      0.0003143236191933685
     ],
     [
-      0.004105291504642783,
-      0.0012696012131843681,
-      0.003975895298089838
+      0.003801146059665639,
+      0.0026314135750605816,
+      0.002275258927477486
     ],
     [
-      0.010292010758805814,
-      0.004126418619588512,
-      0.009662842889748335
+      0.006033668615402221,
+      0.003928628809119483,
+      0.004031893896177918
     ]
   ],
-  "cqr_calibration_note": "CQR offsets fitted exclusively on internal validation split (val)",
+  "cqr_calibration_note": "OOF 5-fold simplex weights and standard per-step CQR (per_step) fitted exclusively on all 55298 Out-Of-Fold training windows",
   "members": [
-    "residual_mlp_seed42.pt",
-    "residual_mlp_seed43.pt",
-    "residual_mlp_seed44.pt",
-    "gru_encdec_seed42.pt",
-    "gru_encdec_seed43.pt",
-    "gru_encdec_seed44.pt",
-    "transformer_seed42.pt",
-    "transformer_seed43.pt",
-    "transformer_seed44.pt",
-    "gbdt_seed42.pt",
-    "gbdt_seed43.pt",
-    "gbdt_seed44.pt"
+    "residual_mlp_fold0.pt",
+    "residual_mlp_fold1.pt",
+    "residual_mlp_fold2.pt",
+    "residual_mlp_fold3.pt",
+    "residual_mlp_fold4.pt",
+    "gru_encdec_fold0.pt",
+    "gru_encdec_fold1.pt",
+    "gru_encdec_fold2.pt",
+    "gru_encdec_fold3.pt",
+    "gru_encdec_fold4.pt",
+    "transformer_fold0.pt",
+    "transformer_fold1.pt",
+    "transformer_fold2.pt",
+    "transformer_fold3.pt",
+    "transformer_fold4.pt",
+    "gbdt_fold0.pt",
+    "gbdt_fold1.pt",
+    "gbdt_fold2.pt",
+    "gbdt_fold3.pt",
+    "gbdt_fold4.pt"
+  ],
+  "member_weights": [
+    0.0574252468460774,
+    0.0574252468460774,
+    0.0574252468460774,
+    0.0574252468460774,
+    0.0574252468460774,
+    0.04819621395399505,
+    0.04819621395399505,
+    0.04819621395399505,
+    0.04819621395399505,
+    0.04819621395399505,
+    0.05241007605864568,
+    0.05241007605864568,
+    0.05241007605864568,
+    0.05241007605864568,
+    0.05241007605864568,
+    0.0419684631412819,
+    0.0419684631412819,
+    0.0419684631412819,
+    0.0419684631412819,
+    0.0419684631412819
   ]
 }

@@ -28,9 +28,11 @@ from src.preprocessing import (
     compute_domain_features,
     compute_positive_wind_stats,
     load_area_list,
+    make_kfold_splits,
     make_train_val_split,
     resolve_train_areas,
     split_areas_balanced,
+    split_areas_kfold,
     split_samples_random,
 )
 
@@ -393,6 +395,70 @@ class TestTrainValSplit(unittest.TestCase):
         del cfg_legacy["data"]["val_split_seed"]
         s_leg = make_train_val_split(cfg_legacy, area_infos=areas)
         self.assertEqual(s_leg.val_areas, s_a.val_areas)
+
+    def test_split_areas_kfold_disjoint_and_climate_balanced(self) -> None:
+        areas = self._synthetic_areas()
+        # Aggiungiamo una classe davvero singleton ("Dfc") per verificare che compaia in val di esattamente 1 fold
+        areas_with_singleton = [
+            *areas,
+            AreaInfo("AREA_SINGLETON", 180, {"Dfc": 180}),
+        ]
+        folds = split_areas_kfold(areas_with_singleton, n_folds=5, balance_climate=True, seed=42)
+        self.assertEqual(len(folds), 5)
+
+        all_names = {a.area for a in areas_with_singleton}
+        total_samples = sum(a.n_samples for a in areas_with_singleton)
+        seen_val: list[str] = []
+        dfc_val_folds = 0
+        for idx, sp in enumerate(folds):
+            self.assertEqual(sp.mode, "area")
+            self.assertEqual(sp.total_samples, total_samples)
+            self.assertEqual(set(sp.train_areas) & set(sp.val_areas), set())
+            self.assertEqual(set(sp.train_areas) | set(sp.val_areas), all_names)
+            seen_val.extend(sp.val_areas)
+            for clim in ("Csa", "BSk", "Dfb"):
+                self.assertGreater(sp.train_climate_counts.get(clim, 0), 0, f"Fold {idx} senza {clim} in train")
+            if "Dfc" in sp.val_climate_counts:
+                dfc_val_folds += 1
+            else:
+                self.assertGreater(sp.train_climate_counts.get("Dfc", 0), 0)
+
+        self.assertEqual(len(seen_val), len(all_names))
+        self.assertEqual(set(seen_val), all_names)
+        self.assertEqual(sum(sp.n_val for sp in folds), total_samples)
+        self.assertEqual(dfc_val_folds, 1)
+
+        # Determinismo rispetto al seed
+        folds_again = split_areas_kfold(areas_with_singleton, n_folds=5, balance_climate=True, seed=42)
+        self.assertEqual([f.val_areas for f in folds], [f.val_areas for f in folds_again])
+
+        # Verifica integrazione con make_kfold_splits e make_train_val_split
+        cfg = {
+            "seed": 42,
+            "data": {
+                "root": "DATA",
+                "splits": {"train": "tr"},
+                "val_split_by": "area",
+                "val_balance_climate": True,
+                "val_split_seed": 42,
+                "val_n_folds": 5,
+                "val_fold": 2,
+            },
+        }
+        folds_from_cfg = make_kfold_splits(cfg, area_infos=areas_with_singleton)
+        selected = make_train_val_split(cfg, area_infos=areas_with_singleton)
+        self.assertEqual(selected.val_areas, folds_from_cfg[2].val_areas)
+        self.assertEqual(selected.train_areas, folds_from_cfg[2].train_areas)
+
+        bad_cfg = copy.deepcopy(cfg)
+        del bad_cfg["data"]["val_fold"]
+        with self.assertRaises(ValueError):
+            make_train_val_split(bad_cfg, area_infos=areas_with_singleton)
+
+        oob_cfg = copy.deepcopy(cfg)
+        oob_cfg["data"]["val_fold"] = 5
+        with self.assertRaises(ValueError):
+            make_train_val_split(oob_cfg, area_infos=areas_with_singleton)
 
 
 if __name__ == "__main__":

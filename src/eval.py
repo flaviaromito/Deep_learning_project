@@ -1238,6 +1238,10 @@ def export_ensemble_bundle(
     ensemble_name: str = "ensemble_4arch",
     quantiles: Sequence[float] = QUANTILES,
     cqr_calibration_note: str = "CQR offsets fitted exclusively on internal validation split (val)",
+    member_weights: Sequence[float] | None = None,
+    cqr_mode: str = "per_step",
+    cqr_day_cutoffs: Sequence[float] | None = None,
+    cqr_day_bins: Sequence[str] | None = None,
 ) -> Path:
     """Esporta un bundle auto-contenuto (checkpoint + scaler.json + offset CQR congelati).
 
@@ -1256,9 +1260,40 @@ def export_ensemble_bundle(
     if not scaler_src.is_file():
         raise FileNotFoundError(f"File scaler.json non trovato: {scaler_src}")
 
+    if cqr_mode not in ("per_step", "by_days"):
+        raise ValueError(f"cqr_mode non valido: {cqr_mode!r}. Validi: 'per_step', 'by_days'.")
+
     offsets = np.asarray(cqr_offsets, dtype=np.float64)
     if offsets.ndim != 2 or offsets.shape[0] <= 0 or offsets.shape[1] <= 0 or not np.all(np.isfinite(offsets)):
         raise ValueError(f"cqr_offsets deve essere una matrice 2D finita non vuota, trovata shape {offsets.shape}.")
+
+    norm_weights: list[float] | None = None
+    if member_weights is not None:
+        if len(member_weights) != len(ckpt_paths):
+            raise ValueError(
+                f"Numero di member_weights ({len(member_weights)}) != checkpoint ({len(ckpt_paths)})."
+            )
+        w = np.asarray(member_weights, dtype=np.float64)
+        if not np.all(np.isfinite(w)) or np.any(w < 0.0) or float(w.sum()) <= 0.0:
+            raise ValueError("member_weights devono essere finiti, >= 0 e con somma > 0.")
+        norm_weights = (w / float(w.sum())).tolist()
+
+    cutoffs_list: list[float] | None = None
+    bins_list: list[str] | None = None
+    if cqr_mode == "by_days":
+        from src.cqr_days import DAY_BINS, DAY_CUTOFFS
+
+        eff_cutoffs = list(DAY_CUTOFFS) if cqr_day_cutoffs is None else [float(x) for x in cqr_day_cutoffs]
+        if offsets.shape[0] != len(eff_cutoffs) + 1:
+            raise ValueError(
+                f"Per cqr_mode='by_days', offsets.shape[0] ({offsets.shape[0]}) deve essere "
+                f"len(cqr_day_cutoffs) + 1 ({len(eff_cutoffs) + 1})."
+            )
+        cutoffs_list = eff_cutoffs
+        if cqr_day_bins is not None:
+            bins_list = [str(b) for b in cqr_day_bins]
+        elif len(eff_cutoffs) == len(DAY_CUTOFFS):
+            bins_list = list(DAY_BINS)
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1279,15 +1314,22 @@ def export_ensemble_bundle(
             shutil.copy2(p, dst)
         members.append(fname)
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "format_version": 1,
         "ensemble_name": str(ensemble_name),
         "scaler_file": "scaler.json",
         "quantiles": [float(q) for q in quantiles],
+        "cqr_mode": str(cqr_mode),
         "cqr_offsets": offsets.tolist(),
         "cqr_calibration_note": str(cqr_calibration_note),
         "members": members,
     }
+    if norm_weights is not None:
+        manifest["member_weights"] = norm_weights
+    if cutoffs_list is not None:
+        manifest["cqr_day_cutoffs"] = cutoffs_list
+    if bins_list is not None:
+        manifest["cqr_day_bins"] = bins_list
     (out_dir / BUNDLE_MANIFEST_FILE).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return out_dir
 
@@ -1344,6 +1386,11 @@ def run_bundle_test(
         if not mp.is_file():
             raise FileNotFoundError(f"Checkpoint membro del bundle non trovato: {mp}")
 
+    member_weights = manifest.get("member_weights")
+    cqr_mode = str(manifest.get("cqr_mode", "per_step"))
+    if cqr_mode not in ("per_step", "by_days"):
+        raise ValueError(f"cqr_mode non supportato nel manifest {manifest_path}: {cqr_mode!r}")
+
     ensemble_name = str(manifest.get("ensemble_name", "ensemble_4arch"))
     raw_offsets = manifest.get("cqr_offsets")
     cqr_offsets = np.asarray(raw_offsets, dtype=np.float64) if raw_offsets is not None else None
@@ -1351,6 +1398,7 @@ def run_bundle_test(
     if verbose:
         print(f"Valutazione bundle '{ensemble_name}' ({len(member_paths)} modelli) su: {data_dir}")
 
+    need_metadata = bool(make_plots or save_preds or (cqr_mode == "by_days"))
     loader_cache: dict[str, dict[str, Any]] = {}
     member_outputs: list[
         tuple[dict[str, Any], dict[str, PredictionSet], dict[str, np.ndarray], dict[str, np.ndarray | None]]
@@ -1367,7 +1415,7 @@ def run_bundle_test(
                 loader_cache=loader_cache,
                 project_root=project_root,
                 verbose=(idx == 1 and verbose),
-                include_metadata=make_plots or save_preds,
+                include_metadata=need_metadata,
                 split_dirs={split_name: data_dir},
                 scaler_file_override=scaler_path,
             )
@@ -1380,7 +1428,10 @@ def run_bundle_test(
     naive_map = ref_last_obs if use_mase else None
 
     ens_preds = {
-        split_name: combine_ensemble_predictions([mo[2][split_name] for mo in member_outputs]),
+        split_name: combine_ensemble_predictions(
+            [mo[2][split_name] for mo in member_outputs],
+            weights=member_weights,
+        ),
     }
     ens_meta = {
         "checkpoint": None,
@@ -1396,6 +1447,8 @@ def run_bundle_test(
         "bundle_dir": str(bdir),
         "dataset_dir": str(data_dir),
     }
+    if member_weights is not None:
+        ens_extra["member_weights"] = [float(w) for w in member_weights]
 
     out_dir = Path(output_dir) if output_dir is not None else (Path(project_root) / "runs" / "test_eval")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1418,9 +1471,32 @@ def run_bundle_test(
     reports: list[dict[str, Any]] = [ens_rep]
     ens_rep_cqr: dict[str, Any] | None = None
     if cqr_offsets is not None:
-        ens_cqr_preds = {split_name: apply_cqr_offsets(ens_preds[split_name], cqr_offsets)}
+        if cqr_mode == "by_days":
+            from src.cqr_days import DAY_CUTOFFS, apply_binned_offsets
+
+            cutoffs = manifest.get("cqr_day_cutoffs", list(DAY_CUTOFFS))
+            days_arr = _prediction_set_days(ref_sets[split_name])
+            ens_cqr_preds = {
+                split_name: apply_binned_offsets(ens_preds[split_name], days_arr, cqr_offsets, cutoffs=cutoffs)
+            }
+            cqr_suffix = "+cqr_days"
+            cqr_note = "frozen_oof_by_days"
+            cqr_tag = "CQR congelato per fascia di giorni"
+            cqr_extra = {
+                **ens_extra,
+                "cqr_mode": cqr_note,
+                "cqr_day_cutoffs": [float(x) for x in cutoffs],
+                "cqr_offsets": cqr_offsets,
+            }
+        else:
+            ens_cqr_preds = {split_name: apply_cqr_offsets(ens_preds[split_name], cqr_offsets)}
+            cqr_suffix = "+cqr"
+            cqr_note = "frozen_val"
+            cqr_tag = "CQR congelato da val"
+            cqr_extra = {**ens_extra, "cqr_mode": cqr_note, "cqr_offsets": cqr_offsets}
+
         if verbose:
-            print(f"  [CQR congelato da val] {ensemble_name}+cqr")
+            print(f"  [{cqr_tag}] {ensemble_name}{cqr_suffix}")
         ens_cqr_plots_dir = out_dir / "plots_cqr" if make_plots else None
         ens_rep_cqr = _build_report_from_predictions(
             ens_meta,
@@ -1428,8 +1504,8 @@ def run_bundle_test(
             ref_sets,
             (split_name,),
             last_obs_by_split=naive_map,
-            experiment_name=f"{ensemble_name}+cqr",
-            extra_fields={**ens_extra, "cqr_mode": "frozen_val", "cqr_offsets": cqr_offsets},
+            experiment_name=f"{ensemble_name}{cqr_suffix}",
+            extra_fields=cqr_extra,
             verbose=verbose,
             plots_dir=ens_cqr_plots_dir,
         )

@@ -226,14 +226,16 @@ def calibrators(val: dict[str, np.ndarray], val_days: np.ndarray, gammas: Sequen
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("predictions_dir", type=Path, help="cartella con predictions_<split>.npz (senza CQR)")
+    parser.add_argument("--cal-split", default="val", help="split di calibrazione (default: val; es. oof per 5-fold)")
     parser.add_argument("--splits", nargs="+", default=list(TEST_SPLITS))
     parser.add_argument("--gammas", nargs="*", type=float, default=[0.5, 1.0], help="esponenti fissi per lo scalamento")
     parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args(argv)
     output = args.output_dir or args.predictions_dir / "cqr_days"
+    cal_split = args.cal_split
 
     try:
-        val = load_predictions_npz(args.predictions_dir / "predictions_val.npz")
+        val = load_predictions_npz(args.predictions_dir / f"predictions_{cal_split}.npz")
         val_days = target_days(val)
         gamma_hat = estimate_gamma(
             val["preds_raw"].astype(np.float64), val["target_raw"].astype(np.float64),
@@ -242,8 +244,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         gammas = sorted({round(g, 2) for g in [*args.gammas, gamma_hat]})
         methods = calibrators(val, val_days, gammas)
         rows = []
-        for split in ["val", *args.splits]:
-            data = val if split == "val" else load_predictions_npz(args.predictions_dir / f"predictions_{split}.npz")
+        for split in [cal_split, *args.splits]:
+            data = val if split == cal_split else load_predictions_npz(args.predictions_dir / f"predictions_{split}.npz")
             days = target_days(data)
             for name, calibrate in methods.items():
                 rows.extend(evaluate(calibrate(data["preds_raw"], days), data, days, name, split))
@@ -256,7 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    print(f"gamma stimato su val: {gamma_hat:.3f}")
+    print(f"gamma stimato su {cal_split}: {gamma_hat:.3f}")
     print(csv_path)
     return 0
 

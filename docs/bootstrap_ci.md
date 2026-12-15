@@ -1,53 +1,36 @@
 # Intervalli di confidenza bootstrap per area
 
-Le finestre della stessa area geografica condividono suolo, clima e calendario fenologico, quindi non sono indipendenti. Per stimare l’incertezza sulle metriche principali e sui confronti tra modelli si usa un cluster bootstrap per area (`B = 2000` repliche, intervalli al 95% ai percentili 2,5°–97,5°): `80` aree su `id` e `ood_t`, `50` su `ood_s`. I confronti tra due modelli sono appaiati sulle stesse aree estratte in ogni replica; gli offset CQR restano fissati su `val`. I valori completi sono nel [CSV dei risultati](figures/bootstrap_ci/bootstrap_ci.csv).
+Le finestre della stessa area geografica condividono suolo, clima e calendario fenologico, quindi non sono indipendenti. Per stimare l’incertezza sulle metriche principali e sui confronti tra modelli si usa un cluster bootstrap per area (`B = 2000` repliche, intervalli al 95% ai percentili 2,5°–97,5°): `80` aree su `id` e `ood_t`, `50` su `ood_s`. I confronti tra due modelli sono appaiati sulle stesse aree estratte in ogni replica; gli offset CQR restano fissati sulle `55.298` finestre OOF (per il bundle finale 5-fold) o sulla validazione interna `val` (per le ablazioni a singolo seed). I valori completi sono nel [CSV dei risultati](figures/bootstrap_ci/bootstrap_ci.csv).
 
-## Risultati principali dell’ensemble finale
+## Risultati principali dell’ensemble finale (5-fold, 20 modelli)
 
-Metriche di `ensemble_4arch+cqr` (4 famiglie × 3 seed = 12 modelli, media sui tre indici) e differenza appaiata rispetto a `probabilistic_persistence` (non calibrata con CQR, come nella tabella del README):
+Metriche di `ensemble_4arch_kfold5_weighted+cqr` (4 famiglie × 5 fold geografici = 20 modelli, pesi sul simplesso e CQR standard per passo stimati su 55.298 finestre OOF, media sui tre indici) e differenza appaiata rispetto a `probabilistic_persistence` (non calibrata con CQR, come nella tabella del README):
 
 | Split | MASE (IC 95%) | CRPS (IC 95%) | Copertura 80% (IC 95%) | Δ MASE vs persistenza | Δ CRPS vs persistenza | Δ Copertura vs persistenza |
 |---|---:|---:|---:|---:|---:|---:|
-| `id` *(80 aree)* | 0,728 [0,701; 0,757] | 0,0303 [0,0283; 0,0325] | 78,0% [76,5%; 79,5%] | **−0,274** [−0,302; −0,244] | **−0,0144** [−0,0165; −0,0125] | **+3,1** [+1,4; +4,8] pp |
-| `ood_s` *(50 aree)* | 0,725 [0,712; 0,741] | 0,0402 [0,0374; 0,0427] | 75,0% [74,0%; 75,9%] | **−0,278** [−0,291; −0,263] | **−0,0197** [−0,0214; −0,0177] | **+7,1** [+4,4; +9,3] pp |
-| `ood_t` *(80 aree)* | 0,753 [0,731; 0,776] | 0,0332 [0,0306; 0,0361] | 75,6% [74,0%; 77,1%] | **−0,249** [−0,271; −0,227] | **−0,0139** [−0,0154; −0,0124] | +1,4 [−0,1; +3,1] pp |
+| `id` *(80 aree)* | 0,713 [0,686; 0,741] | 0,0296 [0,0277; 0,0316] | 78,3% [76,9%; 79,6%] | **−0,289** [−0,317; −0,261] | **−0,0151** [−0,0173; −0,0132] | **+3,4** [+1,7; +5,1] pp |
+| `ood_s` *(50 aree)* | 0,709 [0,695; 0,723] | 0,0392 [0,0364; 0,0417] | 75,3% [74,4%; 76,2%] | **−0,295** [−0,308; −0,281] | **−0,0207** [−0,0226; −0,0187] | **+7,5** [+4,8; +9,8] pp |
+| `ood_t` *(80 aree)* | 0,738 [0,716; 0,761] | 0,0325 [0,0300; 0,0352] | 76,2% [74,7%; 77,7%] | **−0,264** [−0,286; −0,242] | **−0,0146** [−0,0162; −0,0131] | **+2,1** [+0,4; +3,8] pp |
 
-Tutti gli intervalli di differenza rispetto a `probabilistic_persistence` escludono lo zero su **MASE** e **CRPS** in tutti gli split di test, e su **copertura 80%** in `id` e `ood_s`; su `ood_t` la differenza di copertura resta positiva ma sfiora lo zero (`+1,4` [`−0,1`; `+3,1`] pp) perché i quantili pesati della baseline alzano la sua copertura dal `73,3%` al `74,2%`.
+Tutti gli intervalli di differenza rispetto a `probabilistic_persistence` escludono lo zero su **MASE**, **CRPS** e **copertura 80%** in **tutti e tre gli split di test** (`id`, `ood_s`, `ood_t`).
 
-## Guadagno da ensemble, diversità architetturale e scelta dell’architettura
+## Confronto con le singole famiglie 5-fold (`+cqr`)
 
-Tutti i modelli in questa sezione includono la calibrazione CQR stimata su `val`. I confronti riportano Δ MASE (valori negativi favoriscono il primo modello):
+Differenza appaiata Δ MASE (valori negativi favoriscono l’ensemble finale a 4 famiglie; in grassetto gli IC al 95% che escludono lo zero):
 
 | Confronto | `id` Δ MASE (IC 95%) | `ood_s` Δ MASE (IC 95%) | `ood_t` Δ MASE (IC 95%) |
 |---|---:|---:|---:|
-| `ensemble_4arch` − `ensemble_3seeds` | **−0,004** [−0,007; −0,001] | −0,001 [−0,003; +0,001] | **−0,009** [−0,012; −0,006] |
-| `ensemble_4arch` − `ens_mlp_3seeds` | **−0,020** [−0,027; −0,014] | **−0,021** [−0,026; −0,016] | **−0,025** [−0,032; −0,019] |
-| `ensemble_4arch` − `ens_gru_3seeds` | **−0,018** [−0,024; −0,012] | **−0,020** [−0,023; −0,018] | **−0,015** [−0,021; −0,010] |
-| `ensemble_4arch` − `ens_transformer_3seeds` | **−0,017** [−0,024; −0,009] | **−0,017** [−0,021; −0,012] | **−0,029** [−0,034; −0,023] |
-| `ensemble_4arch` − `ens_gbdt_3seeds` | **−0,031** [−0,041; −0,022] | **−0,043** [−0,049; −0,036] | **−0,021** [−0,029; −0,013] |
-| `ens_multiarch4_seed42` − `ens_mlp_3seeds` | **−0,021** [−0,028; −0,015] | **−0,023** [−0,027; −0,019] | **−0,021** [−0,027; −0,016] |
-| `ens_multiarch4_seed42` − `ens_gru_3seeds` | **−0,019** [−0,025; −0,012] | **−0,023** [−0,027; −0,019] | **−0,011** [−0,018; −0,005] |
-| `ens_multiarch4_seed42` − `ens_transformer_3seeds` | **−0,018** [−0,025; −0,010] | **−0,019** [−0,024; −0,014] | **−0,025** [−0,031; −0,019] |
-| `ens_multiarch4_seed42` − `ens_gbdt_3seeds` | **−0,032** [−0,043; −0,022] | **−0,045** [−0,051; −0,038] | **−0,017** [−0,025; −0,009] |
-| `ensemble_3seeds` − `ens_mlp_3seeds` | **−0,016** [−0,023; −0,010] | **−0,019** [−0,024; −0,014] | **−0,016** [−0,022; −0,011] |
-| `ensemble_3seeds` − `ens_gru_3seeds` | **−0,014** [−0,019; −0,009] | **−0,019** [−0,022; −0,016] | **−0,006** [−0,011; −0,001] |
-| `ensemble_3seeds` − `ens_transformer_3seeds` | **−0,013** [−0,018; −0,007] | **−0,015** [−0,019; −0,012] | **−0,020** [−0,024; −0,016] |
-| `ens_multiarch_seed42` − `ens_mlp_3seeds` | **−0,014** [−0,021; −0,007] | **−0,018** [−0,021; −0,014] | **−0,008** [−0,012; −0,003] |
-| `ens_multiarch_seed42` − `ens_gru_3seeds` | **−0,011** [−0,018; −0,006] | **−0,018** [−0,023; −0,013] | +0,002 [−0,004; +0,009] |
-| `ens_multiarch_seed42` − `ens_transformer_3seeds` | **−0,011** [−0,017; −0,004] | **−0,014** [−0,018; −0,010] | **−0,011** [−0,016; −0,007] |
-| `ens_transformer_3seeds` − `ens_mlp_3seeds` | −0,004 [−0,014; +0,007] | −0,004 [−0,010; +0,003] | +0,004 [−0,004; +0,011] |
-| `ens_gru_3seeds` − `ens_mlp_3seeds` | −0,003 [−0,012; +0,008] | −0,000 [−0,007; +0,007] | **−0,010** [−0,019; −0,000] |
-| `ens_gbdt_3seeds` − `ens_mlp_3seeds` | +0,011 [−0,001; +0,023] | **+0,022** [+0,013; +0,030] | −0,004 [−0,016; +0,007] |
+| `ensemble_4arch_kfold5_weighted` − `ensemble_3arch_dl` *(solo DL, 15 mod.)* | **−0,003** [−0,007; −0,000] | **−0,004** [−0,006; −0,002] | **−0,008** [−0,010; −0,006] |
+| `ensemble_4arch_kfold5_weighted` − `residual_mlp_kfold5` | **−0,021** [−0,027; −0,016] | **−0,019** [−0,023; −0,015] | **−0,018** [−0,023; −0,013] |
+| `ensemble_4arch_kfold5_weighted` − `gru_encdec_kfold5` | **−0,018** [−0,025; −0,011] | **−0,021** [−0,025; −0,018] | **−0,022** [−0,028; −0,017] |
+| `ensemble_4arch_kfold5_weighted` − `transformer_kfold5` | **−0,015** [−0,021; −0,008] | **−0,020** [−0,025; −0,016] | **−0,021** [−0,027; −0,017] |
+| `ensemble_4arch_kfold5_weighted` − `gbdt_kfold5` | **−0,039** [−0,049; −0,028] | **−0,043** [−0,050; −0,035] | **−0,021** [−0,030; −0,013] |
 
-In grassetto i casi il cui IC al 95% esclude lo zero.
-
-- **Contributo del 4° paradigma (`ensemble_4arch` vs `ensemble_3seeds`)**: integrare `gbdt` nell’ensemble riduce significativamente `MASE` su `id` (`−0,004`) e soprattutto su `ood_t` (`−0,009` [−0,012; −0,006], con `CRPS` `−0,0004` e copertura `+0,29` pp), riduce significativamente il `CRPS` anche su `ood_s` (`−0,0001` [−0,0002; −0,0000], a fronte di un lieve calo di copertura `−0,28` pp [−0,40; −0,17]), e batte significativamente tutti e 4 gli ensemble mono-architettura a 3 seed su **tutti gli split**.
-- **Diversità architetturale (4 modelli vs 3 modelli)**: `ens_multiarch4_seed42+cqr` (un seed × 4 architetture) supera significativamente **ogni** ensemble mono-architettura a 3 seed su tutti e tre gli split di test, incluso `ens_gru_3seeds` su `ood_t` (`−0,011`).
-- **Singole architetture a confronto**: tra le reti neurali su `id` e `ood_s` nessuna differenza in MASE esclude lo zero, mentre su `ood_t` `ens_gru_3seeds+cqr` supera `ens_mlp_3seeds+cqr` (`−0,010`); `ens_gbdt_3seeds+cqr` eguaglia le reti neurali su `ood_t` (con copertura significativamente superiore all’MLP: `+1,6` pp [+0,7; +2,6]), ma resta dietro l’MLP su `ood_s` (`+0,022` MASE, `−3,1` pp copertura).
+L’ensemble finale a 4 famiglie × 5 fold supera significativamente ogni singola famiglia (e anche l’ensemble 5-fold a 3 architetture solo DL) su **tutti e tre gli split di test**, sia in MASE sia in CRPS (tutti gli IC al 95% escludono lo zero).
 
 ## Ablazioni (`F = 27`) e variabilità tra seed
 
-Il bootstrap sui test misura l’incertezza campionaria sulle aree a pesi fissati, non la varianza dovuta al seed di addestramento. Per distinguere i due effetti, la tabella affianca alle sette ablazioni (`F = 27`, `seed 42`, pre-CQR) lo scarto osservato tra i tre seed sui modelli finali (`43 − 42` e `44 − 42`, pre-CQR):
+Il bootstrap sui test misura l’incertezza campionaria sulle aree a pesi fissati, non la varianza dovuta al seed di addestramento. Per distinguere i due effetti, la tabella affianca alle sette ablazioni (`F = 27`, `seed 42`, pre-CQR) lo scarto osservato tra tre seed (`43 − 42` e `44 − 42`, pre-CQR) sulle quattro famiglie in regime single-fold:
 
 | Variante − riferimento | `id` Δ MASE (IC 95%) | `ood_s` Δ MASE (IC 95%) | `ood_t` Δ MASE (IC 95%) | Effetto principale |
 |---|---|---|---|---|
@@ -68,8 +51,8 @@ Il bootstrap sui test misura l’incertezza campionaria sulle aree a pesi fissat
 
 ## Limiti e riproduzione
 
-- L’incertezza è calcolata a checkpoint e offset CQR fissati: non include la varianza del riaddestramento né la varianza della calibrazione su `val` (che ha solo `11` aree).
-- Per riprodurre i file dopo aver esportato tutte le predizioni con `main.py eval ... --save-preds` (inclusi `gbdt_seed{42,43,44}` e i 7 checkpoint ablativi):
+- L’incertezza è calcolata a checkpoint e offset CQR fissati: non include la varianza del riaddestramento né la varianza della calibrazione CQR (stimata sulle `55.298` finestre OOF sulle 31 aree per l’ensemble finale, o su `val` per le ablazioni).
+- Per riprodurre il bootstrap sulle ablazioni dopo aver esportato le predizioni con `main.py eval ... --save-preds` (e sui risultati 5-fold dopo `python -m src.kfold --eval-only --save-preds`):
 
 ```bash
 python -m src.bootstrap_ci --output-dir docs/figures/bootstrap_ci

@@ -4,9 +4,9 @@ Analisi e verifica secondaria di robustezza spazio-temporale eseguite **esclusiv
 
 ---
 
-## 1. Perché affiancare una vista spazio-temporale senza sostituire lo split 80/20 principale
+## 1. Perché affiancare una vista spazio-temporale senza sostituire la validazione geografica principale
 
-Il protocollo principale del progetto divide le 31 aree `crop >= 60%` (`55.298` finestre) in `train` (`20` aree, `44.381` finestre) e `val` (`11` aree, `10.917` finestre) tramite partizione geografica bilanciata per clima (`val_split_by: area`, `val_split_seed: 42`). Questo garantisce l'assenza di overlap spaziale e di `source_csv` tra addestramento e validazione, ma non isola uno shift **temporale** interno prima di `ood_t`.
+Il protocollo principale del progetto usa le 31 aree `crop >= 60%` (`55.298` finestre) con validazione geografica 5-fold bilanciata per campioni e climi (ciascun fold usa ~80% train / ~20% val disgiunti per area, garantendo zero overlap spaziale e di `source_csv`). Questo isola lo shift spaziale ma non uno shift **temporale** interno prima di `ood_t`.
 
 Per verificare la tenuta sia nello spazio sia nel tempo **senza toccare i test set**, abbiamo costruito una partizione interna a **4 viste attive** con `cutoff = 2019-01-01`, **embargo di 30 giorni** (`2019-01-01`–`2019-01-30`) e fine finestra di validazione `2020-01-01`:
 
@@ -19,18 +19,18 @@ Per verificare la tenuta sia nello spazio sia nel tempo **senza toccare i test s
 | `reserve` | 8 | 618 | `2020-01-01` … `2020-05-30` | Finestre interamente nel 2020 |
 | `excluded` | 12 | 4.978 | `2018-10-24` … `2020-02-19` | Escluse: `cutoff_or_embargo` (`4.108`), `crosses_validation_end` (`281`), `no_eligible_fitting_history` (`589` di `34TFP`) |
 
-**Perché manteniamo lo split 80/20 (`44.381` / `10.917`) per l'ensemble finale a 12 modelli (4 famiglie × 3 seed):**
-- La partizione a 4 viste taglia il training del **44,6%** (`44.381 → 24.567` finestre), scartando l'intero 2019 (`14.828` finestre di `val_temporal`) e il `9%` di finestre a cavallo del cutoff (`4.978`).
-- Inoltre la tile `34TFP` — unica area di classe climatica **`Dfa`** nelle 31 aree ufficiali — contiene esclusivamente finestre del 2019 (`589` righe): viene esclusa da `val_temporal` per rispettare la regola di holdout temporale puro (`no_eligible_fitting_history`), privando il training del 100% della rappresentazione `Dfa`.
-- La partizione a 4 viste è quindi usata come **benchmark secondario indipendente di verifica spazio-temporale**, non come sostituto dello split principale.
+**Perché manteniamo la validazione geografica 5-fold sulle 31 aree per l'ensemble finale a 20 modelli (4 famiglie × 5 fold):**
+- La partizione a 4 viste taglia il training del **44,6%** (`24.567` finestre), scartando l'intero 2019 (`14.828` finestre di `val_temporal`) e il `9%` di finestre a cavallo del cutoff (`4.978`).
+- Inoltre la tile `34TFP` — unica area di classe climatica **`Dfa`** nelle 31 aree ufficiali — contiene esclusivamente finestre del 2019 (`589` righe): viene esclusa da `val_temporal` per rispettare la regola di separazione temporale pura (`no_eligible_fitting_history`), privando il training del 100% della rappresentazione `Dfa`.
+- La partizione a 4 viste è quindi usata come **benchmark secondario indipendente di verifica spazio-temporale**, non come sostituto della 5-fold geografica principale.
 
 ---
 
 ## 2. Audit anti-leakage (`docs/figures/spatiotemporal/leakage_audit.json`)
 
-L'audit indipendente ([`leakage_audit.json`](figures/spatiotemporal/leakage_audit.json)) verifica con esito **`PASS`** sia lo split principale `80/20` sia la partizione a 4 viste:
+L'audit indipendente ([`leakage_audit.json`](figures/spatiotemporal/leakage_audit.json)) verifica con esito **`PASS`** sia la partizione geografica di controllo `80/20` (usata come base della vista spazio-temporale) sia la partizione a 4 viste (mentre l'audit dedicato alla 5-fold CV geografica principale è verificato con `python -m src.kfold --audit-only` in `runs/kfold_5/kfold_audit.json`):
 
-1. **Split principale `spatial_80_20`**:
+1. **Partizione geografica di controllo `spatial_80_20`**:
    - `20` aree di train (`44.381` finestre) vs `11` aree di val (`10.917` finestre);
    - **`0` tile condivise** e **`0` identificativi `csv` condivisi**.
 2. **Partizione `spatiotemporal_4view`** (`manifest_sha256`: `f71ad68c99e3c8ad09ffa9f2dc5f591f62aa60a4f807cd0dc48a3862de62aab8`):

@@ -1280,6 +1280,288 @@ def split_areas_balanced(
     )
 
 
+def split_areas_kfold(
+    area_infos: Sequence[AreaInfo],
+    *,
+    n_folds: int = 5,
+    balance_climate: bool = True,
+    seed: int = 42,
+    n_restarts: int = 48,
+) -> tuple[TrainValSplit, ...]:
+    """Divide le aree geografiche in `n_folds` fold disgiunti bilanciati per campioni e climi.
+
+    A differenza di `split_areas_balanced` (singolo holdout), ogni area compare
+    esattamente una volta in validazione e `(n_folds - 1)` volte in training,
+    incluse le classi climatiche con una sola area (es. `Dfa` = `34TFP`), che
+    vengono tenute fuori da 1 solo fold invece che bloccate sempre in train.
+
+    Vincoli rigidi di validità:
+    - ogni fold ha almeno 1 area in validazione e almeno 1 in training;
+    - con `balance_climate=True`, nessuna classe climatica con `>= 2` aree può
+      concentrarsi tutta in un singolo fold (resta presente in ogni fold di train).
+    """
+    k_folds = int(n_folds)
+    if k_folds < 2:
+        raise ValueError(f"n_folds deve essere >= 2, trovato {n_folds}.")
+    if len(area_infos) < k_folds:
+        raise ValueError(
+            f"Servono almeno {k_folds} aree per {k_folds}-fold CV, trovate {len(area_infos)}."
+        )
+
+    areas = sorted(area_infos, key=lambda a: a.area)
+    n_areas = len(areas)
+
+    climates = sorted({c for a in areas for c in a.climate_counts})
+    clim_to_idx = {c: i for i, c in enumerate(climates)}
+    n_clim = len(climates)
+
+    sample_counts = np.array([a.n_samples for a in areas], dtype=np.int64)
+    total_samples = int(sample_counts.sum())
+    if total_samples == 0:
+        raise ValueError("Totale campioni pari a 0.")
+
+    clim_matrix = np.zeros((n_areas, n_clim), dtype=np.int64)
+    for i, a in enumerate(areas):
+        for c, cnt in a.climate_counts.items():
+            clim_matrix[i, clim_to_idx[c]] = cnt
+
+    total_clim = clim_matrix.sum(axis=0)  # (n_clim,)
+    areas_per_clim = (clim_matrix > 0).sum(axis=0)  # (n_clim,)
+    multi_area_clim_mask = areas_per_clim >= 2
+    clim_weights = total_clim / float(total_samples)
+    n_multi_clim = int(multi_area_clim_mask.sum())
+
+    target_frac = 1.0 / float(k_folds)
+    target_areas_per_fold = float(n_areas) / float(k_folds)
+
+    def _is_valid_assignment(fold_areas: np.ndarray, fold_clim: np.ndarray) -> bool:
+        if np.any(fold_areas <= 0) or np.any(fold_areas >= n_areas):
+            return False
+        if balance_climate and n_multi_clim > 0:
+            # Ogni clima presente in >= 2 aree deve restare presente nel train di ogni fold.
+            rem_clim = total_clim[None, multi_area_clim_mask] - fold_clim[:, multi_area_clim_mask]
+            if np.any(rem_clim <= 0):
+                return False
+        return True
+
+    def _objective(
+        fold_samples: np.ndarray,
+        fold_areas: np.ndarray,
+        fold_clim: np.ndarray,
+    ) -> float:
+        total_err = float(np.mean((fold_samples / float(total_samples) - target_frac) ** 2))
+        area_count_err = float(np.mean(((fold_areas - target_areas_per_fold) / max(target_areas_per_fold, 1.0)) ** 2))
+        if not balance_climate or n_clim == 0:
+            return 10.0 * total_err + 0.05 * area_count_err
+
+        clim_fracs = fold_clim / np.maximum(total_clim[None, :], 1)  # (K, n_clim)
+        clim_sq_err = np.mean((clim_fracs - target_frac) ** 2, axis=0)  # (n_clim,)
+        weighted_clim_err = float(np.sum(clim_weights * clim_sq_err))
+        if n_multi_clim > 0:
+            uniform_clim_err = float(np.mean(clim_sq_err[multi_area_clim_mask]))
+        else:
+            uniform_clim_err = 0.0
+        return 10.0 * total_err + 4.0 * weighted_clim_err + 1.0 * uniform_clim_err + 0.05 * area_count_err
+
+    def _violates_multi_climate(fold_clim: np.ndarray) -> bool:
+        if not balance_climate or n_multi_clim == 0:
+            return False
+        rem_clim = total_clim[None, multi_area_clim_mask] - fold_clim[:, multi_area_clim_mask]
+        return bool(np.any(rem_clim <= 0))
+
+    rng = np.random.default_rng(seed)
+    best_assign: np.ndarray | None = None
+    best_score = float("inf")
+
+    for restart in range(max(1, n_restarts)):
+        assign = np.full(n_areas, -1, dtype=np.int64)
+        fold_samples = np.zeros(k_folds, dtype=np.int64)
+        fold_areas = np.zeros(k_folds, dtype=np.int64)
+        fold_clim = np.zeros((k_folds, n_clim), dtype=np.int64)
+
+        if restart == 0:
+            order = np.argsort(-sample_counts, kind="mergesort")
+        else:
+            order = rng.permutation(n_areas)
+
+        # Inizializzazione greedy: assegna ciascuna area al fold valido con obiettivo minimo.
+        for pos_idx, idx in enumerate(order):
+            s_i = int(sample_counts[idx])
+            c_i = clim_matrix[idx]
+
+            # Preferisce fold vuoti finché ne restano (garantisce almeno 1 area per fold).
+            empty_folds = np.flatnonzero(fold_areas == 0)
+            remaining_items = n_areas - pos_idx
+            cand_folds = empty_folds if remaining_items <= len(empty_folds) else np.arange(k_folds)
+
+            best_f = -1
+            best_cand_score = float("inf")
+            for f in cand_folds:
+                fold_samples[f] += s_i
+                fold_areas[f] += 1
+                fold_clim[f] += c_i
+                if not _violates_multi_climate(fold_clim):
+                    sc = _objective(fold_samples, fold_areas, fold_clim)
+                    if sc < best_cand_score:
+                        best_cand_score = sc
+                        best_f = int(f)
+                fold_samples[f] -= s_i
+                fold_areas[f] -= 1
+                fold_clim[f] -= c_i
+
+            if best_f == -1:
+                # Fallback se il vincolo multi-clima fosse temporaneamente stretto in greedy
+                best_f = int(np.argmin(fold_samples[cand_folds]))
+                best_f = int(cand_folds[best_f])
+
+            assign[idx] = best_f
+            fold_samples[best_f] += s_i
+            fold_areas[best_f] += 1
+            fold_clim[best_f] += c_i
+
+        cur_score = _objective(fold_samples, fold_areas, fold_clim)
+
+        # Ricerca locale 1-opt (sposta area i da fold a a fold b) e 2-opt (scambia i e j).
+        improved = True
+        while improved:
+            improved = False
+
+            best_move: tuple[int, int, int] | None = None
+            best_move_score = cur_score - 1e-12
+            for idx in range(n_areas):
+                fa = int(assign[idx])
+                if fold_areas[fa] <= 1:
+                    continue
+                s_i = int(sample_counts[idx])
+                c_i = clim_matrix[idx]
+
+                fold_samples[fa] -= s_i
+                fold_areas[fa] -= 1
+                fold_clim[fa] -= c_i
+                for fb in range(k_folds):
+                    if fb == fa:
+                        continue
+                    fold_samples[fb] += s_i
+                    fold_areas[fb] += 1
+                    fold_clim[fb] += c_i
+                    if not _violates_multi_climate(fold_clim):
+                        sc = _objective(fold_samples, fold_areas, fold_clim)
+                        if sc < best_move_score:
+                            best_move_score = sc
+                            best_move = (idx, fa, fb)
+                    fold_samples[fb] -= s_i
+                    fold_areas[fb] -= 1
+                    fold_clim[fb] -= c_i
+                fold_samples[fa] += s_i
+                fold_areas[fa] += 1
+                fold_clim[fa] += c_i
+
+            if best_move is not None:
+                idx, fa, fb = best_move
+                s_i = int(sample_counts[idx])
+                c_i = clim_matrix[idx]
+                assign[idx] = fb
+                fold_samples[fa] -= s_i
+                fold_areas[fa] -= 1
+                fold_clim[fa] -= c_i
+                fold_samples[fb] += s_i
+                fold_areas[fb] += 1
+                fold_clim[fb] += c_i
+                cur_score = best_move_score
+                improved = True
+                continue
+
+            best_swap: tuple[int, int] | None = None
+            best_swap_score = cur_score - 1e-12
+            for i in range(n_areas):
+                fa = int(assign[i])
+                s_i = int(sample_counts[i])
+                c_i = clim_matrix[i]
+                for j in range(i + 1, n_areas):
+                    fb = int(assign[j])
+                    if fb == fa:
+                        continue
+                    s_j = int(sample_counts[j])
+                    c_j = clim_matrix[j]
+
+                    fold_samples[fa] += s_j - s_i
+                    fold_samples[fb] += s_i - s_j
+                    fold_clim[fa] += c_j - c_i
+                    fold_clim[fb] += c_i - c_j
+                    if not _violates_multi_climate(fold_clim):
+                        sc = _objective(fold_samples, fold_areas, fold_clim)
+                        if sc < best_swap_score:
+                            best_swap_score = sc
+                            best_swap = (i, j)
+                    fold_samples[fa] += s_i - s_j
+                    fold_samples[fb] += s_j - s_i
+                    fold_clim[fa] += c_i - c_j
+                    fold_clim[fb] += c_j - c_i
+
+            if best_swap is not None:
+                i, j = best_swap
+                fa, fb = int(assign[i]), int(assign[j])
+                s_i, s_j = int(sample_counts[i]), int(sample_counts[j])
+                c_i, c_j = clim_matrix[i], clim_matrix[j]
+                assign[i] = fb
+                assign[j] = fa
+                fold_samples[fa] += s_j - s_i
+                fold_samples[fb] += s_i - s_j
+                fold_clim[fa] += c_j - c_i
+                fold_clim[fb] += c_i - c_j
+                cur_score = best_swap_score
+                improved = True
+
+        if _is_valid_assignment(fold_areas, fold_clim) and cur_score < best_score:
+            best_score = cur_score
+            best_assign = assign.copy()
+
+    if best_assign is None:
+        raise RuntimeError(
+            f"Impossibile trovare uno split {k_folds}-fold valido per le {n_areas} aree fornite."
+        )
+
+    # Ordina i fold in modo canonico rispetto al nome minimo dell'area di validazione.
+    fold_groups = [
+        [i for i in range(n_areas) if best_assign[i] == f] for f in range(k_folds)
+    ]
+    fold_groups.sort(key=lambda idxs: areas[idxs[0]].area)
+
+    splits: list[TrainValSplit] = []
+    for val_idxs in fold_groups:
+        val_set = set(val_idxs)
+        train_areas = tuple(areas[i].area for i in range(n_areas) if i not in val_set)
+        val_areas = tuple(areas[i].area for i in val_idxs)
+
+        val_mask = np.zeros(n_areas, dtype=bool)
+        val_mask[val_idxs] = True
+        train_clim_vec = clim_matrix[~val_mask].sum(axis=0)
+        val_clim_vec = clim_matrix[val_mask].sum(axis=0)
+
+        train_climate_counts = {
+            climates[k]: int(train_clim_vec[k]) for k in range(n_clim) if train_clim_vec[k] > 0
+        }
+        val_climate_counts = {
+            climates[k]: int(val_clim_vec[k]) for k in range(n_clim) if val_clim_vec[k] > 0
+        }
+
+        splits.append(
+            TrainValSplit(
+                mode="area",
+                seed=seed,
+                target_val_fraction=target_frac,
+                balance_climate=balance_climate,
+                train_areas=train_areas,
+                val_areas=val_areas,
+                n_train=int(sample_counts[~val_mask].sum()),
+                n_val=int(sample_counts[val_mask].sum()),
+                train_climate_counts=train_climate_counts,
+                val_climate_counts=val_climate_counts,
+            )
+        )
+    return tuple(splits)
+
+
 def split_samples_random(
     area_infos: Sequence[AreaInfo],
     *,
@@ -1344,6 +1626,62 @@ def split_samples_random(
     )
 
 
+def _load_filtered_area_infos(
+    cfg: Mapping[str, Any],
+    *,
+    area_infos: Sequence[AreaInfo] | None = None,
+    project_root: Path = PROJECT_ROOT,
+) -> list[AreaInfo]:
+    """Carica o filtra le informazioni per area sul solo split di train ufficiale."""
+    data_cfg = cfg["data"]
+    allowed_areas = resolve_train_areas(cfg, project_root=project_root)
+
+    if area_infos is None:
+        train_dir = Path(project_root) / data_cfg["root"] / data_cfg["splits"]["train"]
+        return collect_area_infos(train_dir, allowed_areas=allowed_areas)
+
+    if allowed_areas is not None:
+        allowed_set = set(allowed_areas)
+        available = {a.area for a in area_infos}
+        missing = sorted(allowed_set - available)
+        if missing:
+            raise ValueError(f"Aree richieste non presenti in area_infos: {missing}")
+        return [a for a in area_infos if a.area in allowed_set]
+    return list(area_infos)
+
+
+def make_kfold_splits(
+    cfg: Mapping[str, Any] | None = None,
+    *,
+    n_folds: int | None = None,
+    area_infos: Sequence[AreaInfo] | None = None,
+    project_root: Path = PROJECT_ROOT,
+) -> tuple[TrainValSplit, ...]:
+    """Costruisce la partizione K-fold geografica per area leggendo i parametri da `config.yaml`."""
+    if cfg is None:
+        cfg = load_config()
+
+    data_cfg = cfg["data"]
+    val_split_by = str(data_cfg.get("val_split_by", "area")).lower()
+    if val_split_by != "area":
+        raise ValueError(
+            f"La validazione K-fold supporta solo val_split_by='area', trovato '{val_split_by}'."
+        )
+    raw_val_seed = data_cfg.get("val_split_seed")
+    seed = int(raw_val_seed) if raw_val_seed is not None else int(cfg.get("seed", 42))
+    val_balance_climate = bool(data_cfg.get("val_balance_climate", True))
+    raw_n_folds = n_folds if n_folds is not None else data_cfg.get("val_n_folds", 5)
+    k_folds = int(raw_n_folds)
+
+    filtered_infos = _load_filtered_area_infos(cfg, area_infos=area_infos, project_root=project_root)
+    return split_areas_kfold(
+        filtered_infos,
+        n_folds=k_folds,
+        balance_climate=val_balance_climate,
+        seed=seed,
+    )
+
+
 def make_train_val_split(
     cfg: Mapping[str, Any] | None = None,
     *,
@@ -1360,29 +1698,46 @@ def make_train_val_split(
     val_fraction = float(data_cfg.get("val_fraction", 0.20))
     val_split_by = str(data_cfg.get("val_split_by", "area")).lower()
     val_balance_climate = bool(data_cfg.get("val_balance_climate", True))
-    allowed_areas = resolve_train_areas(cfg, project_root=project_root)
 
-    if area_infos is None:
-        train_dir = Path(project_root) / data_cfg["root"] / data_cfg["splits"]["train"]
-        area_infos = collect_area_infos(train_dir, allowed_areas=allowed_areas)
-    elif allowed_areas is not None:
-        allowed_set = set(allowed_areas)
-        available = {a.area for a in area_infos}
-        missing = sorted(allowed_set - available)
-        if missing:
-            raise ValueError(f"Aree richieste non presenti in area_infos: {missing}")
-        area_infos = [a for a in area_infos if a.area in allowed_set]
+    raw_n_folds = data_cfg.get("val_n_folds")
+    raw_fold = data_cfg.get("val_fold")
+    if (raw_n_folds is None) != (raw_fold is None):
+        raise ValueError(
+            "Specificare entrambi `data.val_n_folds` e `data.val_fold` oppure lasciarli entrambi null."
+        )
+
+    filtered_infos = _load_filtered_area_infos(cfg, area_infos=area_infos, project_root=project_root)
+
+    if raw_n_folds is not None and raw_fold is not None:
+        if val_split_by != "area":
+            raise ValueError(
+                f"La modalità K-fold richiede val_split_by='area', trovato '{val_split_by}'."
+            )
+        k_folds = int(raw_n_folds)
+        fold_idx = int(raw_fold)
+        if k_folds < 2:
+            raise ValueError(f"data.val_n_folds deve essere >= 2, trovato {k_folds}.")
+        if fold_idx < 0 or fold_idx >= k_folds:
+            raise ValueError(
+                f"data.val_fold deve essere in [0, {k_folds - 1}], trovato {fold_idx}."
+            )
+        return split_areas_kfold(
+            filtered_infos,
+            n_folds=k_folds,
+            balance_climate=val_balance_climate,
+            seed=seed,
+        )[fold_idx]
 
     if val_split_by == "area":
         return split_areas_balanced(
-            area_infos,
+            filtered_infos,
             val_fraction=val_fraction,
             balance_climate=val_balance_climate,
             seed=seed,
         )
     if val_split_by == "random":
         return split_samples_random(
-            area_infos,
+            filtered_infos,
             val_fraction=val_fraction,
             seed=seed,
         )

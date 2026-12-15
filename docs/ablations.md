@@ -182,7 +182,7 @@ MASE, media ± deviazione standard campionaria (`ddof=1`) su 3 seed:
 - **Le 5 agrometeo non battono le 7** (`+0.004 / +0.001 / +0.008`): non c'è evidenza per rimuovere `ci_green_clear_sky` e `green_red_ratio_clear_sky`.
 - **Cautele di lettura.** Su `val_temporal` e `val_combined` la deviazione standard è alta (`0.013–0.025`), quindi solo scarti superiori a circa `0.03` sono interpretabili. La copertura `0.800` su `val_spatial` vale per costruzione (è la vista su cui è calibrato il CQR) e non è una prova di buona calibrazione. Le differenze di CRPS tra varianti sono trascurabili (`0.0274–0.0281` su `val_spatial`).
 
-**Decisione:** nessuna alternativa è migliore in modo netto e coerente su tutte e tre le viste, quindi `config.yaml` ($\gamma=0.5$, 7 `domain_features`) resta invariato e i 12 modelli delle 4 famiglie addestrati con tale configurazione non vengono riaddestrati. La verifica è una conferma di robustezza interna, non un criterio di selezione.
+**Decisione:** nessuna alternativa è migliore in modo netto e coerente su tutte e tre le viste, quindi `config.yaml` ($\gamma=0.5$, 7 `domain_features`) resta invariato per tutti i modelli delle 4 famiglie. La verifica è una conferma di robustezza interna, non un criterio di selezione.
 ---
 
 ## 3. Ablazione architetturale su `transformer`: Gating GLU (`use_gating`, `F = 27`, pre e post-CQR)
@@ -207,43 +207,41 @@ Confronto diretto su `seed: 42` fra `transformer_seed42` (`use_gating: true` sti
 
 ## 4. Ablazioni post-hoc e di aggregazione (CQR ed Ensemble, configurazione finale `F = 27`)
 
-Dalla valutazione completa dei nuovi run in `runs/eval_summary_4arch/summary.md` ed `eval_summary_ensemble_ablation/` emergono due ulteriori conferme dirette sui componenti post-addestramento:
+Dalla valutazione delle varianti di calibrazione e di composizione dell'ensemble (`runs/eval_summary_ensemble_ablation/` per le ablazioni controllate e `runs/kfold_5/summary.md` per il bundle finale 5-fold) emergono due conferme dirette sui componenti post-addestramento:
 
 ### 4.1 Effetto della calibrazione CQR (`modello` vs `modello+cqr`)
 
-Gli offset conformi stimati esclusivamente su `val` lasciano invariati `RMSE`, `MAE`, `WMAPE` e `MASE` (la mediana $q_{0.5}$ non cambia), migliorano leggermente `Pinball` e `CRPS` e portano la copertura di validazione a `~0.80` recuperando margine anche su `id` e OOD:
+Gli offset conformi standard per passo stimati esclusivamente su `val` (per i modelli a singolo seed) o su tutte le `55.298` finestre OOF (per l'ensemble finale 5-fold) lasciano invariati `RMSE`, `MAE`, `WMAPE` e `MASE` (la mediana $q_{0.5}$ non cambia), migliorano leggermente `Pinball` e `CRPS` e portano la copertura di calibrazione a `~0.80` recuperando margine anche su `id` e OOD:
 
-| Modello (`seed: 42` / ensemble) | Copertura 80% pre-CQR (`val` / `id` / `ood_s` / `ood_t`) | Copertura 80% `+cqr` (`val` / `id` / `ood_s` / `ood_t`) | Guadagno netto |
+| Modello (`seed: 42` / bundle finale 5-fold) | Copertura 80% pre-CQR (`val`/`oof` / `id` / `ood_s` / `ood_t`) | Copertura 80% `+cqr` (`val`/`oof` / `id` / `ood_s` / `ood_t`) | Guadagno netto |
 |---|---|---|---|
 | `residual_mlp_seed42` | `0.733` / `0.734` / `0.706` / `0.685` | `0.800` / `0.780` / `0.748` / `0.737` | `+6.7` / `+4.6` / `+4.2` / `+5.2` pp |
 | `gru_encdec_seed42` | `0.741` / `0.717` / `0.685` / `0.694` | `0.800` / `0.762` / `0.727` / `0.742` | `+5.9` / `+4.5` / `+4.2` / `+4.8` pp |
 | `transformer_seed42` | `0.731` / `0.696` / `0.678` / `0.668` | `0.800` / `0.753` / `0.726` / `0.724` | `+6.9` / `+5.7` / `+4.7` / `+5.6` pp |
 | `gbdt_seed42` | `0.704` / `0.707` / `0.668` / `0.697` | `0.800` / `0.776` / `0.732` / `0.766` | `+9.6` / `+6.9` / `+6.4` / `+6.9` pp |
-| `ensemble_3seeds` *(9 modelli neurali)* | `0.774` / `0.759` / `0.733` / `0.732` | `0.803` / `0.780` / `0.753` / `0.753` | `+3.0` / `+2.1` / `+1.9` / `+2.2` pp |
-| `ensemble_4arch` *(12 modelli, 4 fam.)* | `0.770` / `0.760` / `0.730` / `0.736` | `0.802` / `0.780` / `0.750` / `0.756` | `+3.2` / `+2.0` / `+2.0` / `+2.0` pp |
+| **`ensemble_4arch_kfold5_weighted`** *(20 modelli, `+cqr` OOF)* | `0.777` / `0.763` / `0.736` / `0.743` | **`0.800`** / **`0.783`** / **`0.753`** / **`0.762`** | `+2.3` / `+2.0` / `+1.7` / `+1.9` pp |
 
-### 4.2 Effetto dell'Ensemble: multi-seed vs multi-architettura
+### 4.2 Effetto dell'Ensemble: multi-seed vs multi-architettura e 5-fold CV
 
-Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* sulla stessa architettura) da quello dovuto alla complementarità degli *inductive bias* (*multi-architettura* a parità di numero di modelli = 3), confrontiamo tutte le configurazioni calibrate con CQR (`+cqr`):
+Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* sulla stessa architettura) da quello dovuto alla complementarità degli *inductive bias* (*multi-architettura* a parità di numero di modelli = 3–4) fino al bundle finale 5-fold (4 famiglie × 5 fold = 20 modelli), confrontiamo le configurazioni calibrate con CQR (`+cqr`):
 
-| Configurazione | Modelli | `val` MASE / CRPS / Cov80 | `id` MASE / CRPS / Cov80 | `ood_s` MASE / CRPS / Cov80 | `ood_t` MASE / CRPS / Cov80 |
+| Configurazione | Modelli | `val`/`oof` MASE / CRPS / Cov80 | `id` MASE / CRPS / Cov80 | `ood_s` MASE / CRPS / Cov80 | `ood_t` MASE / CRPS / Cov80 |
 |---|---|---|---|---|---|
 | `residual_mlp_seed42+cqr` *(singolo)* | 1 | `0.704` / `0.0237` / `0.800` | `0.768` / `0.0320` / `0.780` | `0.776` / `0.0431` / `0.748` | `0.806` / `0.0357` / `0.737` |
 | `gru_encdec_seed42+cqr` *(singolo)* | 1 | `0.707` / `0.0238` / `0.800` | `0.756` / `0.0317` / `0.762` | `0.750` / `0.0420` / `0.727` | `0.777` / `0.0345` / `0.742` |
 | `transformer_seed42+cqr` *(singolo)* | 1 | `0.698` / `0.0235` / `0.800` | `0.767` / `0.0322` / `0.753` | `0.757` / `0.0425` / `0.726` | `0.806` / `0.0360` / `0.724` |
 | `gbdt_seed42+cqr` *(singolo)* | 1 | `0.725` / `0.0246` / `0.800` | `0.762` / `0.0319` / `0.776` | `0.770` / `0.0431` / `0.732` | `0.776` / `0.0344` / `0.766` |
-| `ens_mlp_3seeds+cqr` *(solo multi-seed)* | 3 | `0.702` / `0.0236` / `0.800` | `0.749` / `0.0311` / **`0.782`** | `0.746` / `0.0412` / **`0.762`** | `0.778` / `0.0343` / `0.749` |
+| `ens_mlp_3seeds+cqr` *(solo multi-seed)* | 3 | `0.702` / `0.0236` / `0.800` | `0.749` / `0.0311` / `0.782` | `0.746` / `0.0412` / `0.762` | `0.778` / `0.0343` / `0.749` |
 | `ens_gru_3seeds+cqr` *(solo multi-seed)* | 3 | `0.703` / `0.0237` / `0.802` | `0.746` / `0.0313` / `0.773` | `0.746` / `0.0416` / `0.734` | `0.768` / `0.0341` / `0.750` |
 | `ens_transformer_3seeds+cqr` *(solo multi-seed)* | 3 | `0.689` / `0.0232` / `0.801` | `0.745` / `0.0312` / `0.770` | `0.742` / `0.0414` / `0.738` | `0.782` / `0.0347` / `0.742` |
-| `ens_gbdt_3seeds+cqr` *(solo multi-seed)* | 3 | `0.724` / `0.0245` / `0.800` | `0.760` / `0.0318` / `0.776` | `0.768` / `0.0430` / `0.731` | `0.774` / `0.0343` / **`0.765`** |
-| `ens_multiarch_seed42+cqr` *(3 arch. neurali, seed 42)* | 3 | **`0.681`** / **`0.0229`** / `0.800` | `0.735` / `0.0307` / `0.773` | `0.728` / `0.0404` / `0.743` | `0.770` / `0.0341` / `0.741` |
-| `ens_multiarch4_seed42+cqr` *(4 arch., seed 42)* | 4 | **`0.681`** / **`0.0229`** / `0.800` | **`0.727`** / **`0.0303`** / `0.775` | **`0.723`** / **`0.0401`** / `0.745` | `0.757` / `0.0334` / `0.749` |
-| `ensemble_3seeds+cqr` *(3 arch. neurali × 3 seed)* | 9 | `0.687` / `0.0231` / **`0.803`** | `0.732` / `0.0305` / `0.780` | `0.727` / `0.0403` / `0.753` | `0.762` / `0.0337` / `0.753` |
-| **`ensemble_4arch+cqr`** *(4 arch. × 3 seed)* | **12** | `0.688` / `0.0231` / `0.802` | `0.728` / **`0.0303`** / `0.780` | `0.725` / `0.0402` / `0.750` | **`0.753`** / **`0.0332`** / `0.756` |
+| `ens_gbdt_3seeds+cqr` *(solo multi-seed)* | 3 | `0.724` / `0.0245` / `0.800` | `0.760` / `0.0318` / `0.776` | `0.768` / `0.0430` / `0.731` | `0.774` / `0.0343` / `0.765` |
+| `ens_multiarch_seed42+cqr` *(3 arch. neurali, seed 42)* | 3 | `0.681` / `0.0229` / `0.800` | `0.735` / `0.0307` / `0.773` | `0.728` / `0.0404` / `0.743` | `0.770` / `0.0341` / `0.741` |
+| `ens_multiarch4_seed42+cqr` *(4 arch., seed 42)* | 4 | `0.681` / `0.0229` / `0.800` | `0.727` / `0.0303` / `0.775` | `0.723` / `0.0401` / `0.745` | `0.757` / `0.0334` / `0.749` |
+| **`ensemble_4arch_kfold5_weighted+cqr`** *(4 arch. × 5 fold)* | **20** | `0.693` *(oof)* / `0.0235` / `0.800` | **`0.713`** / **`0.0296`** / **`0.783`** | **`0.709`** / **`0.0392`** / `0.753` | **`0.738`** / **`0.0325`** / `0.762` |
 
 - **Guadagno da multi-seed (3 seed, stessa architettura)**: riduce l'errore rispetto al singolo run soprattutto sui modelli neurali (`residual_mlp` `ood_s 0.776 → 0.746`, `ood_t 0.806 → 0.778`; `transformer` `id 0.767 → 0.745`, `ood_t 0.806 → 0.782`); su `gbdt` (`max_features: 0.8`) il margine tra seed è più contenuto (`0.776 → 0.774` `ood_t`, spread `<0.001`).
 - **Guadagno da diversità architetturale (3/4 famiglie su seed 42 vs 3 seed mono-architettura)**: `ens_multiarch4_seed42+cqr` (4 modelli) supera **tutti** gli ensemble mono-architettura a 3 seed su **tutti gli split** (`val 0.681`, `id 0.727`, `ood_s 0.723`, `ood_t 0.757`, `CRPS 0.0229 / 0.0303 / 0.0401 / 0.0334`), confermando il forte vantaggio dell'unione tra reti neurali e alberi a boosting rispetto al solo bagging di seed.
-- **Effetto congiunto (`ensemble_4arch+cqr`, 12 modelli)**: combinare le 4 famiglie sui 3 seed migliora significativamente `ensemble_3seeds+cqr` su `id` (`0.732 → 0.728`, `CRPS 0.0305 → 0.0303`) e soprattutto su `ood_t` (`0.762 → 0.753`, `CRPS 0.0337 → 0.0332`, copertura `75,3% → 75,6%`). Rispetto a `ens_multiarch4_seed42+cqr` (4 modelli, solo `seed 42`), i 12 modelli migliorano chiaramente `ood_t` (`0.753` vs `0.757`, `CRPS 0.0332` vs `0.0334`), guadagnano copertura su tutti e tre i test split (`+0,5 / +0,5 / +0,7 pp`) ed eliminano la dipendenza dal singolo seed, restando entro `0.001–0.002` MASE e `0.0001` CRPS su `id` e `ood_s`.
+- **Effetto congiunto 5-fold (`ensemble_4arch_kfold5_weighted+cqr`, 20 modelli)**: estendere le 4 famiglie a 5 fold geografici su tutte le 31 aree `crop >= 60%`, con pesi OOF sul simplesso (`residual_mlp 28,7%`, `transformer 26,2%`, `gru_encdec 24,1%`, `gbdt 21,0%`) e calibrazione CQR standard OOF (`+cqr`), raggiunge i migliori risultati assoluti su tutti gli split di test (`MASE 0.713 / 0.709 / 0.738`, `CRPS 0.0296 / 0.0392 / 0.0325`, copertura `78,3% / 75,3% / 76,2%`).
 - **Incertezza statistica (bootstrap per area)**: gli intervalli di confidenza al 95% sulle differenze appaiate (insieme alla variabilità tra seed) sono raccolti in [`bootstrap_ci.md`](bootstrap_ci.md).
 
 ---
@@ -260,7 +258,7 @@ Per separare il guadagno dovuto alla sola riduzione di varianza (*multi-seed* su
 | **Predizione residuale (`residual`)** | Migliora `val` (`+0.017` MASE senza) e `id` (`+0.006`) | **Mantenuta** (`true`) |
 | **Coupling `NDVI–GNDVI`** | `coupling_weight: 0.1` peggiora `val` (`+0.027` MASE) e `id` (`+0.005`) | **Disattivato** (`0.0`) |
 | **Gating GLU nel Transformer** | Con verifica `+cqr`, migliora MASE su tutti e 4 gli split (`val -0.013`, `id -0.014`, `ood_s -0.012`, `ood_t -0.004`) e CRPS su `val`/`id`/`ood_s` | **Mantenuto** (`true`) |
-| **CQR + Ensemble 4 architetture × 3 seed** | Migliori risultati su `id`/`ood_s`/`ood_t` (`MASE 0.728 / 0.725 / 0.753`, `CRPS 0.0303 / 0.0402 / 0.0332`) | **Attivo** in valutazione (`ensemble_4arch+cqr`) |
+| **CQR OOF `per_step` + Ensemble 4 architetture × 5 fold** | Migliori risultati su `id`/`ood_s`/`ood_t` (`MASE 0.713 / 0.709 / 0.738`, `CRPS 0.0296 / 0.0392 / 0.0325`, `Cov80 78,3% / 75,3% / 76,2%`) | **Attivo** nel bundle finale (`checkpoints/ensemble_4arch/`) |
 | **Weather QC fisico & clipping** | Rimozione 55 inversioni storiche (`clean_history_weather: true`, [`weather_qc.md`](weather_qc.md)); neutra su `val` (`0.704` vs `0.705`), clipping futuro neutro su `val` e distorsivo su pioggia a media zero | **`clean_history_weather: true`**, `clip_future_weather: false` |
 | **Pesatura temperata per area (`sample_weight_by`)** | $\gamma=1.0$ degrada `val`/`id` (`ratio 32,4x`); $\gamma=0.5$ vs $\gamma=0.0$ è sostanzialmente neutro entro lo spread di singolo seed (`val 0.704` vs `0.710`, `id 0.768` vs `0.767`) pur riducendo il peso delle top-3 aree (`51,1% → 31,9%`) | **Attiva** (`area`, `0.5`) |
 

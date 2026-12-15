@@ -960,6 +960,44 @@ class TestCqrEnsembleAndSavePreds(unittest.TestCase):
             self.assertEqual(res["cqr"]["experiment"], "ens_bundle+cqr")
             self.assertTrue(np.isfinite(res["cqr"]["splits"]["test"]["overall"]["mase"]))
 
+            # Bundle con member_weights personalizzati e cqr_mode="by_days"
+            from src.cqr_days import DAY_BINS, DAY_CUTOFFS, apply_binned_offsets
+
+            day_offsets = np.full((len(DAY_BINS), N_TARGETS), 0.015, dtype=np.float64)
+            bundle_days_dir = root / "bundle_days"
+            export_ensemble_bundle(
+                [r_mlp.checkpoint_path, r_gbdt.checkpoint_path],
+                scaler_src,
+                day_offsets,
+                bundle_days_dir,
+                ensemble_name="ens_bundle_days",
+                member_weights=[0.75, 0.25],
+                cqr_mode="by_days",
+                cqr_day_cutoffs=DAY_CUTOFFS,
+                cqr_day_bins=DAY_BINS,
+            )
+            out_days_dir = isolated_root / "out_days"
+            res_days = run_bundle_test(
+                hidden_dir,
+                bundle_dir=bundle_days_dir,
+                device="cpu",
+                output_dir=out_days_dir,
+                make_plots=False,
+                save_preds=True,
+                project_root=isolated_root,
+                verbose=False,
+            )
+            self.assertEqual(res_days["cqr"]["experiment"], "ens_bundle_days+cqr_days")
+            self.assertEqual(res_days["cqr"]["cqr_mode"], "frozen_oof_by_days")
+            self.assertEqual(res_days["raw"]["member_weights"], [0.75, 0.25])
+
+            raw_days_npz = load_predictions_npz(out_days_dir / "predictions_test.npz")
+            cqr_days_npz = load_predictions_npz(out_days_dir / "predictions_cqr_test.npz")
+            expected_days = apply_binned_offsets(
+                raw_days_npz["preds_raw"], raw_days_npz["target_days"], day_offsets, cutoffs=DAY_CUTOFFS
+            ).astype(np.float32)
+            np.testing.assert_allclose(cqr_days_npz["preds_raw"], expected_days, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

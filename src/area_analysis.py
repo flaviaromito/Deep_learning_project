@@ -232,12 +232,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("predictions_dir", type=Path, help="cartella dei file di predizioni .npz")
     parser.add_argument("--split", default="ood_s", help="split da analizzare (default: ood_s)")
     parser.add_argument("--raw", action="store_true", help="usa predictions_<split>.npz senza CQR")
+    parser.add_argument("--cqr-days", action="store_true", help="usa predictions_cqr_days_<split>.npz (CQR per fascia di giorni)")
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--label", default=None, help="nome del modello da mostrare nel grafico")
     args = parser.parse_args(argv)
+    if args.raw and args.cqr_days:
+        parser.error("Specificare al più uno tra --raw e --cqr-days.")
 
-    prefix = "predictions" if args.raw else "predictions_cqr"
-    label = args.label or args.predictions_dir.name + ("" if args.raw else "+cqr")
+    if args.raw:
+        prefix, suffix = "predictions", ""
+    elif args.cqr_days:
+        prefix, suffix = "predictions_cqr_days", "+cqr_days"
+    else:
+        prefix, suffix = "predictions_cqr", "+cqr"
+    label = args.label or args.predictions_dir.name + suffix
     output = args.output_dir or args.predictions_dir / f"area_analysis_{args.split}"
     try:
         data = load_predictions_npz(args.predictions_dir / f"{prefix}_{args.split}.npz")
